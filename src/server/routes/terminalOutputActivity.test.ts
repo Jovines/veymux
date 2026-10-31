@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { spawn } from 'node-pty';
+import { spawn } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
 import { TerminalOutputActivity } from '../utils/terminalOutputActivity.js';
 const source = fs.readFileSync(new URL('./terminal.ts', import.meta.url), 'utf8');
@@ -38,13 +38,13 @@ it('observes a persistent backend without clients, ignores replay/empty data, an
   expect(p.sessions.size).toBe(0); expect(vi.getTimerCount()).toBe(0);
   expect(p.broadcastEvent.mock.calls.filter(([, event]) => event.type === 'terminal-output-activity')).toHaveLength(1);
 });
-it.skipIf(process.platform === 'win32')('qualifies and expires actual PTY output while no browser is attached', async () => {
+it.skipIf(process.platform === 'win32')('qualifies and expires actual program output while no browser is attached', async () => {
   const p = pipeline();
-  const child = spawn(process.execPath, ['-e', "process.stdout.write('start\\n'); const timer=setInterval(()=>process.stdout.write('tick\\n'),100); setTimeout(()=>clearInterval(timer),2400); setTimeout(()=>process.exit(0),10800)"], { name: 'xterm-256color', cols: 80, rows: 24, cwd: process.cwd(), env: process.env as Record<string, string> });
+  const child = spawn(process.execPath, ['-e', "process.stdout.write('start\\n'); const timer=setInterval(()=>process.stdout.write('tick\\n'),100); setTimeout(()=>clearInterval(timer),2400); setTimeout(()=>process.exit(0),10800)"], { stdio: 'pipe' });
   try {
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('PTY fixture timeout')), 13000);
-      child.onData(p.data); child.onExit(({ exitCode }) => { clearTimeout(timeout); exitCode === 0 ? resolve() : reject(new Error(`PTY exited ${exitCode}`)); });
+      child.stdout.on('data', data => p.data(data.toString())); child.on('close', exitCode => { clearTimeout(timeout); exitCode === 0 ? resolve() : reject(new Error(`PTY exited ${exitCode}`)); });
     });
     expect(p.broadcastEvent.mock.calls.filter(([, event]) => event.type === 'terminal-output-activity').map(([, event]) => event.active)).toEqual([true, false]);
   } finally { p.context.cleanupSession('backend', { killProcess: true }); try { child.kill(); } catch { /* already exited */ } }

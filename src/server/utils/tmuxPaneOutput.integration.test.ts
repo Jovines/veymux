@@ -4,7 +4,8 @@ import { promisify } from 'node:util';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn as spawnPty, type IPty } from 'node-pty';
+import { openTmuxDisplay } from '../../../tests/helpers/tmuxDisplay.js';
+type Display = Awaited<ReturnType<typeof openTmuxDisplay>>;
 import { expect, it, vi } from 'vitest';
 import { TerminalOutputActivity } from './terminalOutputActivity.js';
 import { TmuxPaneOutputObserver } from './tmuxPaneOutput.js';
@@ -14,7 +15,7 @@ it.skipIf(process.platform === 'win32')('ignores attach/reconnect/resize repaint
   const socket = join(root, 'tmux.sock');
   const run = async (args: string[]) => (await exec('tmux', ['-S', socket, ...args], { timeout: 5000 })).stdout;
   const script = join(root, 'quiet.mjs');
-  let observer: TmuxPaneOutputObserver | undefined, display: IPty | undefined, child: ChildProcess | undefined;
+  let observer: TmuxPaneOutputObserver | undefined, display: Display | undefined, child: ChildProcess | undefined;
   const transitions: boolean[] = [], raw = vi.fn();
   const activity = new TerminalOutputActivity(active => transitions.push(active));
   try {
@@ -34,8 +35,7 @@ it.skipIf(process.platform === 'win32')('ignores attach/reconnect/resize repaint
     expect((await run(['display-message', '-p', '-t', 'quiet:0', '#{pane_width}x#{pane_height}'])).trim()).toBe(initialSize);
     expect(await run(['list-clients', '-t', 'quiet', '-F', '#{client_flags}'])).toContain('ignore-size');
     const painted: string[] = [];
-    const env = { ...process.env }; delete env.TMUX; delete env.TMUX_PANE;
-    display = spawnPty('tmux', ['-S', socket, 'attach-session', '-f', 'ignore-size', '-t', '=quiet'], { name: 'xterm-256color', cols: 120, rows: 40, env });
+    display = await openTmuxDisplay(['-S', socket], '=quiet', 120, 40);
     display.onData(data => painted.push(data));
     await vi.waitFor(() => expect(painted.join('')).toContain('OLD_BEFORE_ATTACH'));
     const before = painted.length; display.resize(100, 35);
@@ -93,12 +93,11 @@ it.skipIf(process.platform === 'win32')('observes native working and idle status
   const run = async (args: string[]) => (await exec('tmux', ['-S', socket, ...args], { timeout: 5000 })).stdout;
   const script = join(root, 'status.mjs'), tracker = new ProgramStatusTracker();
   const transitions: boolean[] = [], displayed: string[] = [];
-  let observer: TmuxPaneOutputObserver | undefined, display: IPty | undefined;
+  let observer: TmuxPaneOutputObserver | undefined, display: Display | undefined;
   try {
     await writeFile(script, "process.stdout.write('READY\\n'); setTimeout(()=>process.stdout.write('\\x1b]7501;state=working:app=fixture\\x1b\\\\'),800); setTimeout(()=>process.stdout.write('\\x1b]7501;state=idle:app=fixture\\x1b\\\\'),2500); setInterval(()=>{},1000);\n");
     await run(['-f', '/dev/null', 'new-session', '-d', '-s', 'native', '-x', '120', '-y', '40', `${process.execPath} ${script}`]);
-    const env = { ...process.env }; delete env.TMUX; delete env.TMUX_PANE;
-    display = spawnPty('tmux', ['-S', socket, 'attach-session', '-f', 'ignore-size', '-t', '=native'], { name: 'xterm-256color', cols: 120, rows: 40, env });
+    display = await openTmuxDisplay(['-S', socket], '=native', 120, 40);
     display.onData(data => displayed.push(data));
     observer = new TmuxPaneOutputObserver('tmux', '=native', () => {}, () => {}, (_binary, args, options) => spawn('tmux', ['-S', socket, ...args], options), (sequence, pane) => {
       const result = tracker.feed(sequence, `pane${pane.slice(1)}`);

@@ -50,9 +50,10 @@ async function repository() {
 
 async function runPlugin(home: string, source: string, mode: 'install' | 'update', env: NodeJS.ProcessEnv = {}) {
   // A separate process isolates PLUGINS_DIR and native hook configuration from
-  // the developer account. It executes the installed hook command in a PTY.
+  // the developer account. It executes installed hooks in a test-owned tmux pane.
   const script = `
-    import fs from 'node:fs'; import path from 'node:path'; import { spawn } from 'node-pty';
+    import fs from 'node:fs'; import path from 'node:path'; import {execFileSync} from 'node:child_process';
+    import {TmuxControlTerminal} from ${JSON.stringify(fileURLToPath(new URL('../utils/tmuxControlTerminal.ts', import.meta.url)))};
     import { preparePluginPackage, commitPreparedPlugin, checkPluginPackageUpdate } from ${JSON.stringify(modules.pluginPackages)};
     import { loadPlugins } from ${JSON.stringify(modules.plugins)};
     import { registerPluginAgents, detectAgentFromCommand } from ${JSON.stringify(modules.registry)};
@@ -69,15 +70,22 @@ async function runPlugin(home: string, source: string, mode: 'install' | 'update
     const phases = [], state = defaultAgentSessionState();
     for (const hook of ['BeforeTurn', 'AfterTurn']) {
       const command = hooks[hook][0].hooks[0].command;
-      const output = await new Promise((resolve, reject) => {
-        const child = spawn('/bin/sh', ['-c', ${JSON.stringify("printf '%s' '{\"session_id\":\"private-native\"}' | ")} + command], {
-          name: 'xterm-256color', cols: 80, rows: 24, cwd: ${JSON.stringify(process.cwd())},
-          env: { ...process.env, VEYMUX: '1', TMUX: '', TMUX_PANE: '', NODE_OPTIONS: '--import tsx' }
+      const socket = path.join(process.env.HOME, 'hook-test.sock');
+      const run = args => execFileSync('tmux', ['-S', socket, ...args], {cwd: ${JSON.stringify(process.cwd())}, encoding:'utf8'});
+      const quote = value => String.fromCharCode(39) + value.split(String.fromCharCode(39)).join(String.fromCharCode(39,92,39,39)) + String.fromCharCode(39);
+      run(['-f','/dev/null','new-session','-d','-s','hook','/bin/sh']);
+      const terminal = await TmuxControlTerminal.create('tmux','=hook',['-S',socket]);
+      let output = '';
+      try {
+        output = await new Promise((resolve,reject) => {
+          let text='';
+          const timer=setTimeout(()=>reject(new Error('hook timeout')),5000);
+          terminal.onData(data=>{text+=data;if(text.includes(String.fromCharCode(27)+']777;') && text.includes(String.fromCharCode(7))){clearTimeout(timer);resolve(text)}});
+          const payload = quote(JSON.stringify({session_id:'private-native'}));
+          run(['send-keys','-t','hook:', "printf '%s' " + payload + ' | VEYMUX=1 TMUX= TMUX_PANE= NODE_OPTIONS=' + quote('--import tsx') + ' ' + command, 'Enter']);
         });
-        let text = ''; child.onData(data => { text += data; });
-        const timer = setTimeout(() => { child.kill(); reject(new Error('hook timeout')); }, 5000);
-        child.onExit(() => { clearTimeout(timer); resolve(text); });
-      });
+      } finally {terminal.kill();try {run(['kill-server'])}catch{}}
+
       const match = output.match(/\\x1b\\](777;notify;veymux:\\/\\/cli-agent;[^\\x07]+)\\x07/);
       const event = match && parseAgentEvent(match[1]);
       if (!event || event.agent?.slug !== slug) throw new Error('Plugin hook did not activate the registered Agent');

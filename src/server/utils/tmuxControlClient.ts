@@ -1,5 +1,4 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { StringDecoder } from 'node:string_decoder';
 
 /** Quote one tmux argument, not a shell command. Never put a newline on the
  * control channel except at the end of a complete command. */
@@ -8,15 +7,15 @@ export function quoteTmuxArgument(value: string): string {
   return `"${value.replace(/[\\"]/g, '\\$&').replace(/\$/g, '\\044').replace(/\n/g, '\\n').replace(/\r/g, '\\r')}"`;
 }
 
-export function decodeTmuxBytes(value: string): Buffer {
+export function decodeTmuxBytes(value: string, encoding: BufferEncoding = 'utf8'): Buffer {
   const parts: Buffer[] = [];
   let start = 0;
   const escaped = /\\([0-7]{3})/g;
   for (let match; (match = escaped.exec(value));) {
-    parts.push(Buffer.from(value.slice(start, match.index)), Buffer.from([parseInt(match[1], 8)]));
+    parts.push(Buffer.from(value.slice(start, match.index), encoding), Buffer.from([parseInt(match[1], 8)]));
     start = escaped.lastIndex;
   }
-  parts.push(Buffer.from(value.slice(start)));
+  parts.push(Buffer.from(value.slice(start), encoding));
   return Buffer.concat(parts);
 }
 
@@ -36,7 +35,6 @@ export class TmuxControlClient {
   private pending: Request[] = [];
   private active?: Request;
   private block?: { key: string; own: boolean; lines: string[]; bytes: number };
-  private decoder = new StringDecoder('utf8');
   private buffer = '';
   private queuedBytes = 0;
   private stopped = false;
@@ -47,7 +45,9 @@ export class TmuxControlClient {
     const env = { ...process.env }; delete env.TMUX; delete env.TMUX_PANE;
     this.child = spawn(binary, [...serverArgs, '-u', '-C', 'attach-session', '-f', 'ignore-size', '-t', target],
       { stdio: 'pipe', env });
-    this.child.stdout.on('data', (bytes: Buffer) => this.feed(this.decoder.write(bytes)));
+    // Notifications may split a pane's UTF-8 character before their newline.
+    // Frame bytes losslessly first; only the per-pane decoder may join UTF-8.
+    this.child.stdout.on('data', (bytes: Buffer) => this.feed(bytes.toString('latin1')));
     // Drain diagnostics without logging terminal contents or environment data.
     this.child.stderr.resume();
     this.child.stdin.on('error', () => this.fail(new Error('TMUX_CONTROL_WRITE_FAILED')));
@@ -107,7 +107,7 @@ export class TmuxControlClient {
             const request = this.active; this.active = undefined;
             clearTimeout(request.timer); this.queuedBytes -= Buffer.byteLength(request.line);
             if (line.startsWith('%error ')) request.reject(new Error('TMUX_CONTROL_COMMAND_FAILED'));
-            else request.resolve(block.lines.join('\n'));
+            else request.resolve(Buffer.from(block.lines.join('\n'), 'latin1').toString('utf8'));
             this.flush();
           }
         } else {

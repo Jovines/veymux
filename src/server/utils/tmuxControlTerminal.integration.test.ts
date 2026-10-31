@@ -171,3 +171,14 @@ it('tracks renamed and switched sessions while keeping display streams attached'
   expect(names).toContain('second');
   display.kill(); view.term.dispose();
 });
+
+it('joins UTF-8 bytes across separate control notifications before decoding pane text', async () => {
+  const instance = await terminal();
+  let output = ''; instance.onPaneOutput(data => { output += data; });
+  const source = "const b=Buffer.from('中文🙂');process.stdout.write(Buffer.concat([Buffer.from('FRAME'),b.subarray(0,1)]));setTimeout(()=>process.stdout.write(Buffer.concat([b.subarray(1),Buffer.from('END')])),80);setInterval(()=>{},1000)";
+  const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+  run('respawn-pane', '-k', '-t', 'fixture:', `${quote(process.execPath)} -e ${quote(source)}`);
+  await wait(() => output.includes('END'));
+  expect(output).toContain('FRAME中文🙂END');
+  expect(output).not.toContain('\ufffd');
+});

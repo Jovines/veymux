@@ -5,12 +5,12 @@ import type { AttachedPty } from './terminalClientAttachment.js';
 interface Pane {
   id: string; left: number; top: number; width: number; height: number; active: boolean;
   x: number; y: number; cursor: boolean; inMode: boolean; scroll: number;
-  mouse: boolean; applicationCursor: boolean; paste: boolean; lines: string[];
+  mouse: boolean; mouseMode: number; applicationCursor: boolean; paste: boolean; lines: string[];
 }
 const paneFields = ['pane_id', 'pane_left', 'pane_top', 'pane_width', 'pane_height', 'pane_active',
   'cursor_x', 'cursor_y', 'cursor_flag', 'pane_in_mode', 'scroll_position', 'mouse_any_flag',
   'keypad_cursor_flag', 'bracketed_paste_flag', 'window_width', 'window_height', 'status', 'status-position',
-  'copy_cursor_x', 'copy_cursor_y'];
+  'copy_cursor_x', 'copy_cursor_y', 'mouse_all_flag', 'mouse_button_flag'];
 const format = paneFields.map(field => `#{${field}}`).join('\t');
 const safeText = (text: string) => text.replace(/[\x00-\x1f\x7f-\x9f]/g, '');
 
@@ -232,11 +232,11 @@ export class TmuxControlTerminal {
     const session = /^%session-changed (\$\d+) (.*)$/.exec(line);
     if (session) {
       const changed = this.target !== session[1]; this.target = session[1];
-      if (changed) for (const handler of this.sessionChanges) handler(session[2]);
+      if (changed) for (const handler of this.sessionChanges) handler(decodeTmuxBytes(session[2], 'latin1').toString('utf8'));
     }
     const renamed = /^%session-renamed (?:(\$\d+) )?(.*)$/.exec(line);
     if (renamed && (!renamed[1] || renamed[1] === this.target)) {
-      for (const handler of this.sessionChanges) handler(decodeTmuxBytes(renamed[2]).toString('utf8'));
+      for (const handler of this.sessionChanges) handler(decodeTmuxBytes(renamed[2], 'latin1').toString('utf8'));
     }
     const output = /^%output (%\d+) ([\s\S]*)$/.exec(line);
     if (output) {
@@ -245,7 +245,7 @@ export class TmuxControlTerminal {
         if (this.decoders.size >= 256) this.decoders.delete(this.decoders.keys().next().value!);
         this.decoders.set(output[1], decoder = new StringDecoder('utf8'));
       }
-      const text = decoder.write(decodeTmuxBytes(output[2]));
+      const text = decoder.write(decodeTmuxBytes(output[2], 'latin1'));
       for (const handler of this.paneOutput) handler(text, output[1]);
       if (this.panes.some(pane => pane.id === output[1] && pane.active)) for (const handler of this.data) handler(text);
       // Background Agents still produce real observations and hook events,
@@ -296,7 +296,8 @@ export class TmuxControlTerminal {
       panes.push({ id: f[0], left: n[1], top: n[2], width: n[3], height: n[4], active: f[5] === '1',
         x: f[9] === '1' ? Number(f[18]) || 0 : n[6], y: f[9] === '1' ? Number(f[19]) || 0 : n[7],
         cursor: f[8] === '1', inMode: f[9] === '1', scroll: Number(f[10]) || 0,
-        mouse: f[11] === '1', applicationCursor: f[12] === '1', paste: f[13] === '1', lines: [] });
+        mouse: f[11] === '1', mouseMode: f[20] === '1' ? 1003 : f[21] === '1' ? 1002 : 1000,
+        applicationCursor: f[12] === '1', paste: f[13] === '1', lines: [] });
     }
     // The same persistent connection performs captures; no per-frame fork.
     for (const pane of panes) {
@@ -333,7 +334,7 @@ export class TmuxControlTerminal {
     const active = panes.find(pane => pane.active);
     const end = `${this.prompt ? position(Math.min(this.cols - 1, this.promptLabel().length), this.rows - 1) : active ? position(active.left + active.x, active.top + active.y + offset) : ''}\x1b[?7h`
       + `\x1b[?1${active?.applicationCursor ? 'h' : 'l'}\x1b[?2004${active?.paste ? 'h' : 'l'}`
-      + `\x1b[?1000h\x1b[?1006h\x1b[?1002${active?.mouse ? 'h' : 'l'}\x1b[?25${this.prompt || active?.cursor ? 'h' : 'l'}\x1b[?2026l`;
+      + `\x1b[?1000;1002;1003l\x1b[?${active?.mouseMode ?? 1000}h\x1b[?1006h\x1b[?25${this.prompt || active?.cursor ? 'h' : 'l'}\x1b[?2026l`;
     const start = '\x1b[?2026h\x1b[?25l\x1b[?7l';
     this.screen = start + '\x1b[H\x1b[2J' + [...next.values()].join('') + end;
     const full = this.layoutKey !== layoutKey;

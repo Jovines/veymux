@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { spawn } from 'node-pty';
+import { spawn } from 'node:child_process';
 import { incompleteOscSuffix } from '../utils/oscBuffer.js';
 import { terminalProgramStatus, PROGRAM_STATUS_REPLY } from '../shared/programStatus.js';
 import { buildHookSequence, parseAgentEvent } from '../agent/session.js';
@@ -66,11 +66,10 @@ it('recovers a missed Stop hook only after a matching explicit program completio
   } finally { vi.useRealTimers(); }
 });
 
-it.skipIf(process.platform === 'win32')('negotiates with a real terminal program before any browser attaches and publishes native transitions without Agent notifications', async () => {
+it.skipIf(process.platform === 'win32')('negotiates with a real program stream before any browser attaches and publishes native transitions without Agent notifications', async () => {
   const sniff = sniffer(), context = sniff.context;
   const session = { mode: 'shell', oscSniffBuf: '', lastOscCwd: null, lastOscTitle: null, lastPromptState: null, tuiProgress: null, ptyProcess: { write: (_data: string) => {} } };
   const script = `
-    process.stdin.setRawMode(true);
     let input = '';
     process.stdin.on('data', data => {
       input += data;
@@ -83,13 +82,13 @@ it.skipIf(process.platform === 'win32')('negotiates with a real terminal program
     });
     process.stdout.write('\\x1b]7501;?\\x1b\\\\');
   `;
-  const child = spawn(process.execPath, ['-e', script], { name: 'xterm-256color', cols: 80, rows: 24, cwd: process.cwd(), env: process.env as Record<string, string> });
-  session.ptyProcess.write = data => child.write(data);
+  const child = spawn(process.execPath, ['-e', script], { stdio: 'pipe' });
+  session.ptyProcess.write = data => { child.stdin.write(data); };
   try {
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('Program did not receive its native capability response')), 5000);
-      child.onData(data => context.processSessionOutput('fixture-terminal', session, data, { broadcast: true }));
-      child.onExit(({ exitCode }) => { clearTimeout(timer); exitCode === 0 ? resolve() : reject(new Error(`Program exited ${exitCode}`)); });
+      child.stdout.on('data', data => context.processSessionOutput('fixture-terminal', session, data.toString(), { broadcast: true }));
+      child.on('close', exitCode => { clearTimeout(timer); exitCode === 0 ? resolve() : reject(new Error(`Program exited ${exitCode}`)); });
     });
     expect(context.broadcastJsonWs.mock.calls.map((call: unknown[]) => (call[1] as { tuiProgress?: { state?: string } }).tuiProgress?.state)).toEqual(['indeterminate', 'blocked', 'done']);
     expect(context.applyAgentSignals).not.toHaveBeenCalled();

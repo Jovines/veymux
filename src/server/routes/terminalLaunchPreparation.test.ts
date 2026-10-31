@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createRequire } from 'node:module';
+import { TmuxControlTerminal } from '../utils/tmuxControlTerminal.js';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { batchTmuxConfiguration, batchTmuxCommands } from '../utils/tmuxConfigurationBatch.js';
@@ -89,15 +89,12 @@ it.skipIf(process.platform === 'win32')('preserves real tmux mouse, copy, color 
     await context.configureManagedTmuxSessionBatch('target');
     expect((await run(['show-option', '-v', '-t', 'target', 'mouse'])).trim()).toBe('on');
     expect((await run(['show-environment', '-t', 'target', 'VEYMUX'])).trim()).toBe('VEYMUX=1');
-    const pty = createRequire(import.meta.url)('node-pty') as typeof import('node-pty');
     const serverPid = (await run(['display-message', '-p', '#{pid}'])).trim();
     for (let i = 0; i < 20; i++) {
       const name = `churn-${i}`;
       await run(['new-session', '-d', '-s', name]);
       await context.configureManagedTmuxSessionBatch(name);
-      const display = pty.spawn('tmux', ['-L', activeSocket, 'attach-session', '-t', name], {
-        cols: 80, rows: 24, name: 'xterm-256color', env: { ...process.env, TMUX: '' },
-      });
+      const display = await TmuxControlTerminal.create('tmux', `=${name}`, ['-L', activeSocket]);
       display.onData(() => {});
       try {
         await vi.waitFor(async () => expect((await run(['list-clients', '-t', name, '-F', '#{client_pid}'])).trim()).not.toBe(''));

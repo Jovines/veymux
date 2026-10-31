@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { createRequire } from 'node:module';
+import { TmuxControlTerminal } from './tmuxControlTerminal.js';
 import { closeSync, mkdtempSync, openSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,7 +11,6 @@ import { TmuxClientReaper } from './tmuxClientReaper.js';
 import { TerminalClientAttachment } from './terminalClientAttachment.js';
 
 const exec = promisify(execFile);
-const pty = createRequire(import.meta.url)('node-pty') as typeof import('node-pty');
 const supported = process.platform !== 'win32';
 
 it.skipIf(!supported)('bounds real display clients through churn, shutdown and a replacement service while preserving the running pane', async () => {
@@ -19,15 +18,14 @@ it.skipIf(!supported)('bounds real display clients through churn, shutdown and a
   const run = async (...args: string[]) => (await exec('tmux', ['-L', socket, ...args], { timeout: 5000, killSignal: 'SIGKILL' })).stdout.trim();
   const reaper = new TmuxClientReaper({ graceMs: 100 });
   const replacement = new TmuxClientReaper({ graceMs: 100 });
-  const displays: import('node-pty').IPty[] = [];
+  const displays: TmuxControlTerminal[] = [];
   try {
     await run('new-session', '-d', '-s', 'task', '-x', '80', '-y', '24', 'sleep 120');
     await run('set-option', '-t', 'task', 'status', 'off');
     const pane = await run('list-panes', '-t', 'task', '-F', '#{pane_pid}');
     const size = await run('display-message', '-p', '-t', 'task', '#{window_width} #{window_height}');
     const display = (owner: TmuxClientReaper) => async (cols: number, rows: number) => {
-      const child = owner.trackPty(pty.spawn('tmux', ['-L', socket, '-u', '-T', 'RGB,sync', 'attach-session', '-f', 'ignore-size', '-t', 'task'],
-        { cols, rows, env: { ...process.env, TERM: 'xterm-256color', TMUX: '' } }));
+      const child = owner.trackPty(await TmuxControlTerminal.create('tmux', '=task', ['-L', socket]));
       displays.push(child); return child;
     };
     const count = async () => (await run('list-clients', '-t', 'task', '-F', '#{client_pid}')).split('\n').filter(Boolean).length;
@@ -52,7 +50,7 @@ it.skipIf(!supported)('bounds real display clients through churn, shutdown and a
     await vi.waitFor(async () => expect(await count()).toBe(0));
   } finally {
     reaper.killOnExit(); replacement.killOnExit();
-    for (const display of displays) { try { display.kill('SIGKILL'); } catch { /* Exited. */ } }
+    for (const display of displays) { try { display.kill(); } catch { /* Exited. */ } }
     await run('kill-server').catch(() => {});
   }
 }, 20_000);
@@ -124,13 +122,12 @@ it.skipIf(!supported)('real service processes reclaim their registered clients o
   const services: ChildProcess[] = [];
   const source = `
     import {TmuxClientReaper} from ${JSON.stringify(new URL('./tmuxClientReaper.ts', import.meta.url).href)};
-    import pty from 'node-pty';
+    import {TmuxControlTerminal} from ${JSON.stringify(new URL('./tmuxControlTerminal.ts', import.meta.url).href)};
     const reaper=new TmuxClientReaper({graceMs:100});
     process.once('exit',()=>reaper.killOnExit());
     process.once('SIGTERM',()=>void reaper.shutdown().then(()=>process.exit(0)));
     for(let i=0;i<4;i++){
-      const p=reaper.trackPty(pty.spawn('tmux',['-L',process.argv[1],'-u','attach-session','-f','ignore-size','-t','task'],
-        {cols:80,rows:24,env:{...process.env,TERM:'xterm-256color',TMUX:''}}));
+      const p=reaper.trackPty(await TmuxControlTerminal.create('tmux','=task',['-L',process.argv[1]]));
       p.onData(()=>{});
     }
     console.log('READY');
