@@ -15,8 +15,7 @@ function fixture() {
     agentLaunchCheck: { id: 'generation', agentSlug: 'codex', nativeSessionId: null, deadline: Date.now() + 120000 } }] };
   const persisted: any[] = [], prepare = vi.fn(async () => ({ sessionId: 'original-native-thread', launchArgv: ['codex'] }));
   const write = vi.fn(async () => {
-    expect(persisted.at(-1)).toMatchObject({ agentResume: { sessionId: 'original-native-thread' },
-      agentLaunchCheck: { nativeSessionId: 'original-native-thread' }, agentLaunchAttempt: { state: 'unconfirmed' } });
+    expect(persisted.at(-1)).toMatchObject({ agentLaunchCheck: { nativeSessionId: null }, agentLaunchAttempt: { state: 'unconfirmed' } });
   });
   const context = vm.createContext({ Date, createHash, codexColdLaunchArgv, codexPreparedResumeCommand, replayAgentLaunchAttempt,
     globalSessionState: state, prepareCodexThread: prepare, terminalInputGuard: () => vi.fn(), os: { homedir: () => '/home/test' },
@@ -27,18 +26,21 @@ function fixture() {
   vm.runInContext(ts.transpileModule(fn, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
   return { state, prepare, write, context, persisted };
 }
-it('persists UUID and request outcome fencing before writing resume, then replays the acknowledgement only', async () => {
+it('writes the original launch unchanged and replays only the acknowledgement', async () => {
   const f = fixture(), guard = vi.fn();
   await f.context.writeAutomaticTerminalPrompt('frontend', 'codex', undefined, guard, 'request-1');
-  expect(f.write).toHaveBeenCalledWith("'codex' 'resume' 'original-native-thread'");
+  expect(f.write).toHaveBeenCalledWith('codex');
   expect(f.state.sessions[0].agentLaunchAttempt.state).toBe('submitted');
   await f.context.writeAutomaticTerminalPrompt('frontend', 'codex', undefined, guard, 'request-1');
-  expect(f.write).toHaveBeenCalledOnce(); expect(f.prepare).toHaveBeenCalledOnce();
+  expect(f.write).toHaveBeenCalledOnce(); expect(f.prepare).not.toHaveBeenCalled();
 });
-it('never writes a cold launch when conversation preparation fails', async () => {
+it('does not invoke App Server preparation or inject configuration into a cold launch', async () => {
   const f = fixture(); f.prepare.mockRejectedValueOnce(new Error('unavailable'));
-  await expect(f.context.writeAutomaticTerminalPrompt('frontend', 'codex', undefined, vi.fn(), 'request-1')).rejects.toThrow('unavailable');
-  expect(f.write).not.toHaveBeenCalled(); expect(f.state.sessions[0].agentLaunchAttempt.state).toBe('failed');
+  const command = 'codex -c \'model_reasoning_effort="high"\'';
+  await f.context.writeAutomaticTerminalPrompt('frontend', command, undefined, vi.fn(), 'request-1');
+  expect(f.write).toHaveBeenCalledWith(command);
+  expect(f.prepare).not.toHaveBeenCalled();
+  expect(f.state.sessions[0].agentResume).toBeUndefined();
 });
 it('retains an uncertain write and refuses to repeat it after a lost acknowledgement', async () => {
   const f = fixture(); f.write.mockRejectedValueOnce(new Error('write outcome unknown'));
@@ -97,4 +99,24 @@ it('bypasses old pane and process caches while a lost runtime is being reconcile
   });
   const code = ts.transpileModule(`(async () => { ${refresh.getText(ast)}; return refreshedTmuxSessions; })()`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   expect(await vm.runInContext(code, context)).toMatchObject([{ program: null, foregroundProgram: 'zsh' }]);
+});
+
+it('discovers a cold session from verified foreground ownership without a hook event', async () => {
+  const node = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'discoverCodexSessionIdentity')!;
+  const program = { processPid: 42, rawArgs: 'codex --model example' };
+  const session = { agent: { slug: 'codex' }, activeProgram: program, agentSession: null };
+  const saved = vi.fn(), broadcast = vi.fn();
+  let identity: any = { nativeId: 'verified-thread', failure: null };
+  const context = vm.createContext({ Date, JSON, codexIdentityReads: new WeakSet(),
+    globalSessionState: { sessions: [{ sessionId: 'front', backendSessionId: 'back' }] },
+    terminalSessions: new Map([['back', session]]),
+    observeProgramNativeIdentity: async () => identity, splitCommandToArgv: (s: string) => s.split(' '),
+    upsertGlobalSessionRecord: saved, schedulePersistGlobalState: vi.fn(), broadcastAgentStatus: broadcast,
+  });
+  vm.runInContext(ts.transpileModule(node.getText(ast), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
+  await context.discoverCodexSessionIdentity('back', session);
+  expect(saved).toHaveBeenCalledWith(expect.objectContaining({ agentResume: expect.objectContaining({ sessionId: 'verified-thread', launchArgv: ['codex', '--model', 'example'] }) }));
+  saved.mockClear(); identity = { nativeId: null, failure: 'NATIVE_SESSION_IDENTITY_AMBIGUOUS' };
+  await context.discoverCodexSessionIdentity('back', session);
+  expect(saved).not.toHaveBeenCalled();
 });

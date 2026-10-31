@@ -1,4 +1,5 @@
 import { TerminalVersionReplies } from './terminalVersionReplies.js';
+import { TerminalMouseInput } from './terminalMouseInput.js';
 
 export interface AttachedPty {
   pid?: number;
@@ -17,6 +18,7 @@ export class TerminalClientAttachment {
   private process: AttachedPty | null = null;
   private subscriptions: Array<{ dispose(): void }> = [];
   private versionReplies = new TerminalVersionReplies(data => this.process?.write(data));
+  private mouseInput = new TerminalMouseInput();
 
   constructor(
     private readonly spawn: (cols: number, rows: number) => Promise<AttachedPty>,
@@ -41,6 +43,7 @@ export class TerminalClientAttachment {
       process.onData(data => {
         if (epoch !== this.epoch) return;
         this.versionReplies.observe(data);
+        this.mouseInput.observe(data);
         this.onData(data);
       }),
       process.onExit(() => {
@@ -54,7 +57,7 @@ export class TerminalClientAttachment {
   }
 
   write(data: string): void {
-    const input = this.versionReplies.filter(data);
+    const input = this.mouseInput.filter(this.versionReplies.filter(data));
     if (input) this.process?.write(input);
   }
   resize(cols: number, rows: number): boolean {
@@ -66,6 +69,7 @@ export class TerminalClientAttachment {
   close(): void {
     this.epoch += 1;
     this.versionReplies = new TerminalVersionReplies(data => this.process?.write(data));
+    this.mouseInput = new TerminalMouseInput();
     this.disposeSubscriptions();
     const process = this.process;
     this.process = null;

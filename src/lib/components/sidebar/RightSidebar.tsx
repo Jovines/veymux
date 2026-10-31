@@ -2127,7 +2127,7 @@ export function FilePreview({
   const isKicadLocalState = readablePath.toLowerCase().endsWith('.kicad_prl');
   const showMarkdownPreview = !boundedText && previewState.kind === 'text' && isMarkdown && markdownViewMode === 'preview';
   const isHtml = isPreviewableHtmlPath(readablePath);
-  const showHtmlPreview = !boundedText && previewState.kind === 'text' && isHtml && htmlViewMode === 'preview';
+  const showHtmlPreview = previewState.kind === 'text' && isHtml && htmlViewMode === 'preview';
   const isImagePreview = previewState.kind === 'image' || (previewState.kind === 'loading' && previewState.mode === 'image');
   const isModel3dPreview = previewState.kind === 'model3d' || (previewState.kind === 'loading' && previewState.mode === 'model3d');
   const isVideoPreview = previewState.kind === 'video' || (previewState.kind === 'loading' && previewState.mode === 'video');
@@ -2340,7 +2340,7 @@ export function FilePreview({
         name={display.name} path={readablePath} isMobile={isMobile}
         back={previewHistory.length > 0 ? { label: t('rightSidebar.backToPreviousPreview'), go: navigateBackInPreview } : undefined}
         sizeLabel={meta?.size != null ? t('rightSidebar.byteCount', { count: meta.size.toLocaleString() }) : undefined}
-        view={!boundedText && (isHtml || isMarkdown) && previewState.kind === 'text' ? {
+        view={(isHtml || (!boundedText && isMarkdown)) && previewState.kind === 'text' ? {
           label: isHtml ? t(htmlViewMode === 'preview' ? 'rightSidebar.htmlSource' : 'rightSidebar.htmlPreview') : t(markdownViewMode === 'preview' ? 'rightSidebar.markdownSource' : 'rightSidebar.markdownPreview'),
           toggle: togglePreviewMode,
         } : undefined}
@@ -2409,7 +2409,7 @@ export function FilePreview({
                   : markdownViewMode === 'preview' ? t('rightSidebar.markdownSource') : t('rightSidebar.markdownPreview')}
               </button>
             )}
-            {!boundedText && isHtml && previewState.kind === 'text' && (
+            {isHtml && previewState.kind === 'text' && (
               <button
                 type="button"
                 onClick={togglePreviewMode}
@@ -2605,7 +2605,7 @@ export function FilePreview({
             />
           </Suspense>
         </div>
-       ) : previewState.kind === 'text' && boundedText ? (
+       ) : previewState.kind === 'text' && boundedText && !showHtmlPreview ? (
         <BoundedTextPreview key={previewState.sourcePath} ref={boundedPreviewRef} content={previewState.content} active={active}
           lineRange={lineRange} onLineClick={canInsertReference ? handleLineClick : undefined}
           onReference={canInsertReference ? insertRangeReference : undefined}

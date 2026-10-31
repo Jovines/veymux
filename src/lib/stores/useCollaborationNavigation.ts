@@ -4,6 +4,10 @@ import { create } from 'zustand';
 export const useCollaborationNavigation = create<{
   groupId: string | null;
   todoOpen: boolean;
+  workspacesOpen: boolean;
+  workspaceId: string | null;
+  selectWorkspace: (id: string | null) => void;
+  openWorkspaces: () => void;
   todoId: string | null;
   openTodos: () => void;
   selectTodo: (id: string | null) => void;
@@ -12,4 +16,4 @@ export const useCollaborationNavigation = create<{
   setDraft: (groupId: string, draft: { content: string; targets: string[] | null }) => void;
   open: (groupId: string, view?: 'tasks' | 'messages') => void;
   terminal: () => void;
-}>(set => ({ todoOpen: false, todoId: null, openTodos: () => set({ todoOpen: true, groupId: null }), selectTodo: todoId => set({ todoId }), drafts: {}, setDraft: (id, draft) => set(state => ({ drafts: { ...state.drafts, [id]: draft } })), groupId: null, view: 'tasks', open: (groupId, view = 'tasks') => set({ groupId, view, todoOpen: false }), terminal: () => set({ groupId: null, todoOpen: false }) }));
+}>(set => ({ workspaceId: null, selectWorkspace: workspaceId => set({ workspaceId }), workspacesOpen: false, openWorkspaces: () => set({ workspacesOpen: true, todoOpen: false, groupId: null }), todoOpen: false, todoId: null, openTodos: () => set({ todoOpen: true, groupId: null, workspacesOpen: false }), selectTodo: todoId => set({ todoId }), drafts: {}, setDraft: (id, draft) => set(state => ({ drafts: { ...state.drafts, [id]: draft } })), groupId: null, view: 'tasks', open: (groupId, view = 'tasks') => set({ groupId, view, todoOpen: false, workspacesOpen: false }), terminal: () => set({ groupId: null, todoOpen: false, workspacesOpen: false }) }));

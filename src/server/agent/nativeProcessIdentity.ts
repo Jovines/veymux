@@ -83,13 +83,24 @@ async function readOwner(file: string, uid: number) {
 /** Confirm exactly one UUID using a current foreground PID, owner starttime,
  * its real open FD/inode, and the kernel's exclusive whole-file flock. */
 export async function readNativeProcessIdentity(pid: number, config: NativeProcessIdentityConfig, expectedComm?: string, expectedArgs?: string): Promise<NativeProcessIdentity> {
+  return readWriterIdentity(pid, config, expectedComm, expectedArgs, true);
+}
+
+/** Codex owns the kernel lock directly; it does not publish sidecar records. */
+export async function readCodexProcessIdentity(pid: number, directory: string, expectedComm?: string, expectedArgs?: string): Promise<NativeProcessIdentity> {
+  return readWriterIdentity(pid, { kind: 'linux-flock-owner', directory }, expectedComm, expectedArgs, false);
+}
+
+async function readWriterIdentity(pid: number, config: NativeProcessIdentityConfig, expectedComm: string | undefined, expectedArgs: string | undefined, requireOwner: boolean): Promise<NativeProcessIdentity> {
   if (process.platform !== 'linux' || !Number.isSafeInteger(pid) || pid <= 1 || !process.getuid) return unavailable;
   const directory = nativeIdentityDirectory(config), uid = process.getuid();
   if (!directory) return unavailable;
+  const ownedFile = (stat: fs.BigIntStats) => requireOwner ? safeFile(stat, uid)
+    : stat.isFile() && stat.uid === BigInt(uid) && (stat.mode & 0o002n) === 0n;
   let hadNativeDescriptor = false;
   try {
     const root = await fs.promises.lstat(directory, { bigint: true });
-    if (!root.isDirectory() || root.uid !== BigInt(uid) || (root.mode & 0o022n) !== 0n) return unavailable;
+    if (!root.isDirectory() || root.uid !== BigInt(uid) || (root.mode & (requireOwner ? 0o022n : 0o002n)) !== 0n) return unavailable;
     const canonical = await fs.promises.realpath(directory), canonicalHome = await fs.promises.realpath(os.homedir());
     if (!canonical.startsWith(`${canonicalHome}${path.sep}`)) return unavailable;
     const proc = `/proc/${pid}`, initial = processStat(await fs.promises.readFile(`${proc}/stat`, 'utf8'), pid);
@@ -129,9 +140,9 @@ export async function readNativeProcessIdentity(pid: number, config: NativeProce
       if (!/^[A-Za-z0-9._-]{1,256}$/.test(nativeId) || nativeId === '.' || nativeId === '..') { unproved = true; continue; }
       try {
         const lock = await fs.promises.lstat(target, { bigint: true }), held = await fs.promises.stat(fd, { bigint: true });
-        const ownerFile = path.join(canonical, `${nativeId}.owner.json`), owner = await readOwner(ownerFile, uid);
-        if (!safeFile(lock, uid) || !sameFile(lock, held) || !kernelWriter(locks, pid, lock)
-          || owner?.pid !== pid || owner.process_start_id !== `linux:${initial.start}`) { unproved = true; continue; }
+        const ownerFile = path.join(canonical, `${nativeId}.owner.json`), owner = requireOwner ? await readOwner(ownerFile, uid) : null;
+        if (!ownedFile(lock) || !sameFile(lock, held) || !kernelWriter(locks, pid, lock)
+          || requireOwner && (owner?.pid !== pid || owner.process_start_id !== `linux:${initial.start}`)) { unproved = true; continue; }
         verified.set(nativeId, { fd, stat: lock, owner: ownerFile });
       } catch { unproved = true; }
     }
@@ -142,12 +153,12 @@ export async function readNativeProcessIdentity(pid: number, config: NativeProce
     const currentLocks = await fs.promises.readFile('/proc/locks', 'utf8');
     const [nativeId, evidence] = [...verified][0];
     const current = await fs.promises.lstat(path.join(canonical, `${nativeId}.lock`), { bigint: true });
-    const held = await fs.promises.stat(evidence.fd, { bigint: true }), owner = await readOwner(evidence.owner, uid);
+    const held = await fs.promises.stat(evidence.fd, { bigint: true }), owner = requireOwner ? await readOwner(evidence.owner, uid) : null;
     if (!final || final.start !== initial.start || final.comm !== initial.comm || final.pgid !== initial.pgid || final.tpgid !== initial.tpgid
       || !await argsMatch()
       || JSON.stringify(await lockDescriptors()) !== JSON.stringify(descriptors)
-      || !safeFile(current, uid) || !sameFile(current, evidence.stat) || !sameFile(current, held)
-      || !kernelWriter(currentLocks, pid, current) || owner?.pid !== pid || owner.process_start_id !== `linux:${final.start}`)
+      || !ownedFile(current) || !sameFile(current, evidence.stat) || !sameFile(current, held)
+      || !kernelWriter(currentLocks, pid, current) || requireOwner && (owner?.pid !== pid || owner.process_start_id !== `linux:${final.start}`))
       return { nativeId: null, outcome: 'process_changed' };
     return { nativeId, outcome: 'verified' };
   } catch { return hadNativeDescriptor ? { nativeId: null, outcome: 'unconfirmed' } : unavailable; }

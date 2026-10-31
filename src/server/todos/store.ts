@@ -1,3 +1,5 @@
+import { jsonDraft, cloneJsonValue } from '../utils/jsonDraft.js';
+import { SqliteDocumentStore } from '../utils/sqliteDocumentStore.js';
 import fs from 'node:fs';
 import { activeCollection, assertCollectionWrite, beginCollection as reserveCollection, collectionKey, finishCollection as commitCollection, previousCollection, sourceKey } from './collection.js';
 import type { CollectorFinishInput, CollectorTriggerInput } from './types.js';
@@ -45,11 +47,15 @@ const blank = (): Document => ({ version: 1, todos: [], collectors: [], runs: []
 export class TodoStore {
   private doc: Document = blank();
   private storage: JsonStorageBudget;
+  private database?: SqliteDocumentStore;
   constructor(file: string, options: JsonStorageOptions = {}) {
     this.storage = new JsonStorageBudget(file, 'todos', 'VEYMUX_TODO_STORAGE_MAX_BYTES', 32 * 1024 * 1024,
       () => new TodoError('待办新增内容已达容量上限；可完成或释放已有工作，或调整 VEYMUX_TODO_STORAGE_MAX_BYTES', 409), options);
+    if (options.backend === 'sqlite') this.database = new SqliteDocumentStore(file, 'todos', 'VEYMUX_TODO_STORAGE_MAX_BYTES', 32 * 1024 * 1024,
+      () => new TodoError('待办新增内容已达容量上限；可完成或释放已有工作', 409), { ...options, immutableRecords: true },
+      value => { const doc = value as Partial<Document>; if (!doc || doc.version !== 1 || !Array.isArray(doc.todos) || !Array.isArray(doc.collectors) || !Array.isArray(doc.runs) || !doc.requests || !doc.defaults) throw new Error('Invalid legacy Todo document'); });
     try {
-      const doc = JSON.parse(fs.readFileSync(file, 'utf8')) as Document;
+      const doc = this.database ? this.database.read<Document>() ?? this.doc : JSON.parse(fs.readFileSync(file, 'utf8')) as Document;
       if (doc.version !== 1 || !Array.isArray(doc.todos) || !Array.isArray(doc.collectors) || !Array.isArray(doc.runs) || !doc.requests || !doc.defaults) throw new Error('无效的 Todo 数据文件');
       this.doc = doc;
       // Never replay an unconfirmed terminal operation after restart.
@@ -63,12 +69,17 @@ export class TodoStore {
       }, true);
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
-  storageStatus() { return this.storage.status(); }
+  storageStatus() { return this.database?.status() ?? this.storage.status(); }
+  close(): void { this.database?.close(); }
   private transaction<T>(change: (doc: Document) => T, control = false): T {
-    const next = structuredClone(this.doc), result = change(next);
-    const bytes = JSON.stringify(next);
-    this.storage.write(bytes, control);
-    this.doc = next; return structuredClone(result);
+    const draft = this.database ? jsonDraft(this.doc) : undefined;
+    let next = draft?.value ?? structuredClone(this.doc);
+    const result = change(next);
+    const output = draft ? draft.unwrap(result) : result;
+    if (draft) next = draft.finish();
+    if (this.database) this.database.write(next, control);
+    else this.storage.write(JSON.stringify(next), control);
+    this.doc = next; return structuredClone(output);
   }
   openCount(collectorId?: string): number { return this.doc.todos.filter(t => t.status === 'open' && (!collectorId || t.collectorId === collectorId)).length; }
   /** Session provenance survives direction removal and display-name edits. */
@@ -107,7 +118,7 @@ export class TodoStore {
     return this.transaction(doc => {
       const now = Date.now(); const todo: TodoItem = { ...values, id: randomUUID(), status: 'open', createdAt: now, updatedAt: now, revision: 1 };
       const collector = collectorId ? doc.collectors.find(c => c.id === collectorId) : null;
-      if (collector?.enabled && collector.processing?.mode && collector.processing.mode !== 'manual') todo.autoProcessing = { policy: structuredClone(collector.processing), state: 'pending', runId: null, error: '' };
+      if (collector?.enabled && collector.processing?.mode && collector.processing.mode !== 'manual') todo.autoProcessing = { policy: cloneJsonValue(collector.processing), state: 'pending', runId: null, error: '' };
       doc.todos.unshift(todo); if (key) doc.requests[`create:${key}`] = { hash, id: todo.id }; return todo;
     });
   }

@@ -1,3 +1,4 @@
+import { cloneJsonValue } from '../utils/jsonDraft.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { nextAutomationRunAt } from '../agent/automationStore.js';
 import { TodoError } from './errors.js';
@@ -108,7 +109,7 @@ export function finishCollection(doc: CollectionDocument, id: string, input: Col
   assertCollectionWrite(doc, run.collectorId, id);
   if (input.revision !== run.collection.revision) throw new TodoError('收集记录已更新', 409, run.collection.revision);
   const collector = doc.collectors.find(c => c.id === run.collectorId); if (!collector) throw new TodoError('收集方向已删除，不能推进 checkpoint', 409);
-  const points: CollectorCheckpoint[] = structuredClone(collector.checkpoints ?? []), now = Date.now();
+  const points: CollectorCheckpoint[] = cloneJsonValue(collector.checkpoints ?? []), now = Date.now();
   for (const point of outcome.checkpoints ?? []) {
     const old = points.find(item => item.sourceKey === point.sourceKey), current = old?.revision ?? 0;
     if (point.expectedRevision !== current) throw new TodoError(`checkpoint ${point.sourceKey} 已更新`, 409, current, 'CHECKPOINT_CONFLICT');

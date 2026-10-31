@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { atomicIntegrationWrite } from '../agent/integrationJournal.js';
 
-export interface JsonStorageOptions { maxBytes?: number; warnPercent?: number }
+export interface JsonStorageOptions { backend?: 'json' | 'sqlite'; maxBytes?: number; warnPercent?: number }
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 
 /** Admission limits protect against new work, not against recording the outcome

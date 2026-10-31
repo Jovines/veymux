@@ -173,7 +173,7 @@ describe('pinned right sidebar width', () => {
     useSidebarStore.getState().setRightSidebarWidth(640);
 
     useSidebarStore.getState().setRootPath('/workspace/shared', 'session-b');
-    expect(useSidebarStore.getState().rightSidebarWidth).toBe(760);
+    expect(useSidebarStore.getState().rightSidebarWidth).toBe(560);
     useSidebarStore.getState().setRightSidebarWidth(920);
 
     useSidebarStore.getState().setRootPath('/workspace/shared', 'session-a');
@@ -209,7 +209,7 @@ describe('pinned right sidebar width', () => {
 
   it('shares the pinned width between sessions in the same split workspace', () => {
     useSidebarStore.getState().setRootPath('/workspace/a', 'session-a', 'split-group-1');
-    expect(useSidebarStore.getState().rightSidebarWidth).toBe(760);
+    expect(useSidebarStore.getState().rightSidebarWidth).toBe(560);
     useSidebarStore.getState().setRightSidebarWidth(680);
 
     useSidebarStore.getState().setRootPath('/workspace/b', 'session-b', 'split-group-1');
@@ -229,7 +229,7 @@ describe('pinned right sidebar width', () => {
     useSidebarStore.getState().setRightSidebarWidth(860);
 
     useSidebarStore.getState().setRootPath('/workspace/c', 'session-c', 'split-group-2');
-    expect(useSidebarStore.getState().rightSidebarWidth).toBe(760);
+    expect(useSidebarStore.getState().rightSidebarWidth).toBe(560);
 
     useSidebarStore.getState().setRootPath('/workspace/a', 'session-a');
     expect(useSidebarStore.getState().rightSidebarWidth).toBe(620);
@@ -468,8 +468,8 @@ describe('useSidebarStore right sidebar width', () => {
     window.localStorage.clear();
   });
 
-  it('starts wide enough for the desktop split workspace', () => {
-    expect(readRightSidebarWidth()).toBe(760);
+  it('starts with a compact desktop sidebar width', () => {
+    expect(readRightSidebarWidth()).toBe(560);
   });
 
   it('preserves a user-resized narrow width for responsive sidebar layout', () => {

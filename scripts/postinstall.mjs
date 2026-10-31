@@ -64,6 +64,9 @@ if (testPty()) {
   console.log('  ✓ node-pty rebuilt successfully');
 }
 
+// SQLite is also repaired at first server start if lifecycle scripts were skipped.
+require_('./ensure-sqlite.cjs').ensureSqlite();
+
 // —— tmux ——
 console.log('\n=== Checking tmux ===');
 const tmux = checkTmux();

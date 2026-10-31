@@ -335,7 +335,7 @@ export function LeftSidebar(
     setNewSessionComposerOpenState(open);
   }, []);
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
-  const mainCollaborationGroup = useCollaborationNavigation(state => state.todoOpen ? "__todos__" : state.groupId);
+  const mainCollaborationGroup = useCollaborationNavigation(state => state.workspacesOpen ? "__workspaces__" : state.todoOpen ? "__todos__" : state.groupId);
   const sessionDirectory = useSessionDirectory();
   const recipientSelection = useTodoRecipientSelection();
   const todoEligibleIds = useMemo(() => new Set(sessionDirectory.filter(session => session.agent?.slug).map(session => session.sessionId)), [sessionDirectory]);
@@ -1927,6 +1927,8 @@ export function LeftSidebar(
           { label: t('sidebar.settings'), icon: RiSettingsLine, onSelect: () => { setNewSessionComposerOpen(false); onOpenSettings(); } },
         ]}
       />
+
+      <button type="button" className="mx-2 mt-2 flex min-h-11 shrink-0 items-center gap-2.5 rounded-lg px-3 text-left text-xs text-muted-foreground hover:bg-surface-2 hover:text-foreground" onClick={() => { setNewSessionComposerOpen(false); useCollaborationNavigation.getState().openWorkspaces(); closeIfOverlay(); }}><RiWorkflowLine size={16}/><span className="font-medium">工作空间</span></button>
 
       <TodoNavigationButton onOpen={() => { setNewSessionComposerOpen(false); useCollaborationNavigation.getState().openTodos(); closeIfOverlay(); }} />
 

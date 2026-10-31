@@ -82,6 +82,31 @@ afterEach(() => {
 });
 
 describe('closeTerminal attach lifetime', () => {
+  it('discards a report held by backpressure when the display reconnects but retains keys', async () => {
+    const { socket } = attach('mouse-backpressure');
+    socket.send.mockImplementation(() => { throw new PacketQueueBackpressureError(); });
+    await sendTerminalInput('mouse-backpressure', '\x1b[<35;37;21M');
+    await sendTerminalInput('mouse-backpressure', 'typed');
+    socket.close(); vi.advanceTimersByTime(10);
+    const replacement = FakeWebSocket.instances.at(-1)!;
+    replacement.open(); vi.advanceTimersByTime(1000);
+    expect(replacement.send.mock.calls).toEqual([[JSON.stringify({ type: 'input', data: 'typed' })]]);
+  });
+  it('does not queue stale mouse reports or send them through HTTP after detach', async () => {
+    const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
+    const { socket } = attach('mouse-stream');
+    const report = '\x1b[<35;37;21M';
+    await sendTerminalInput('mouse-stream', report);
+    expect(socket.send).toHaveBeenLastCalledWith(JSON.stringify({ type: 'input', data: report }));
+    socket.readyState = FakeWebSocket.CONNECTING;
+    socket.send.mockClear();
+    await sendTerminalInput('mouse-stream', report);
+    socket.open();
+    expect(socket.send).not.toHaveBeenCalled();
+    disconnects.pop()!();
+    await sendTerminalInput('mouse-stream', report);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
   it('keeps input and output usable while DELETE is pending, then closes on confirmation', async () => {
     let resolveDelete!: (response: Response) => void;
     const { deleteStarted } = mockDelete(() => new Promise(resolve => { resolveDelete = resolve; }));

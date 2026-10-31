@@ -169,6 +169,7 @@ it('keeps the real WS handler PTYs through flow pauses, while unsubscribe/reconn
     runTmux: async (args: string[]) => args[0] === 'display-message' ? '80 24 off' : '1 /dev/metadata', buildInteractiveColorEnvironment: (env: unknown) => env,
     enqueueTmuxIo: (_session: unknown, operation: () => unknown) => Promise.resolve().then(operation),
     buildAugmentedPath: () => '', buildTmuxAttachArgs: () => [], process, os: { homedir: () => '/tmp' },
+    discoverCodexSessionIdentity: async () => {},
     getCachedTmuxLayout: layout, getActivePaneFromLayout: (value: { activePane: unknown }) => value.activePane,
     getActiveProgramFromTmuxLayout: () => ({ command: 'codex', source: 'tmux-pane', rawArgs: null, updatedAt: Date.now() }),
     resolveTmuxPaneProgram: async () => ({ command: 'codex', source: 'tmux-pane', rawArgs: null }),

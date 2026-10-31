@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { executeWorkspaceCommand, WORKSPACE_HELP } from './workspaces/cli.js';
 import './utils/brandMigration.js';
 import { parseTodoCommand, executeTodoCommand, TODO_HELP, type TodoCommand } from './todos/cli.js';
 
@@ -203,6 +204,7 @@ interface CliOptions {
   agentEvent?: { slug: string; event: string; status?: string };
   integration?: string[];
   collab?: CollaborationCommand;
+  workspace?: string[];
   automation?: AutomationCommand;
   todo?: TodoCommand;
   notify?: NotifyCommand;
@@ -311,6 +313,7 @@ Short commands:
   n [message]       Progress reminder; run veymux n for help and Agent instructions
   notify [message]  Same as n (see veymux n --prompt)
   todo               Manage todos (see veymux todo --help)
+  workspace          Persistent Agent workspaces (see veymux workspace --help)
   automation         Manage scheduled tasks (see veymux automation --help)
   integration       Manage local scoped integrations (see integration help)
   collab status      Show this Session's collaboration groups and peers
@@ -697,6 +700,7 @@ function parseArgs(argv: string[]): CliOptions {
   let agentEvent: { slug: string; event: string; status?: string } | undefined;
   let integration: string[] | undefined;
   let collab: CliOptions['collab'];
+  let workspace: string[] | undefined;
   let automation: AutomationCommand | undefined;
   let todo: TodoCommand | undefined;
   let notify: NotifyCommand | undefined;
@@ -800,6 +804,8 @@ function parseArgs(argv: string[]): CliOptions {
       try { todo = parseTodoCommand(argv.slice(1)); }
       catch (error) { console.error(JSON.stringify({ ok: false, error: getMessage(error) })); process.exit(1); }
       argv = [];
+    } else if (command === 'workspace') {
+      workspace = argv.slice(1); argv = [];
     } else if (command === 'automation') {
       try { automation = parseAutomationCommand(argv.slice(1)); }
       catch (error) { console.error(JSON.stringify({ ok: false, code: 'INVALID_ARGUMENT', error: getMessage(error) })); process.exit(1); }
@@ -1203,6 +1209,7 @@ function parseArgs(argv: string[]): CliOptions {
     agentEvent,
     integration,
     collab,
+    workspace,
     automation,
     todo,
     notify,
@@ -3693,6 +3700,18 @@ async function main(): Promise<void> {
         : getLocalJson(baseUrl, state.localApiToken!, endpoint, 30_000, 'GET', todoHeaders),
       self: () => resolveCurrentLocalSessionId(baseUrl, state.localApiToken!),
       stdin: readStdinText, write: line => console.log(line),
+    });
+    return;
+  }
+
+  if (options.workspace) {
+    if (!options.workspace.length || options.workspace.includes('--help') || options.workspace[0] === 'help') { console.log(WORKSPACE_HELP); return; }
+    const state = getRunningState();
+    if (!state?.localApiToken) { console.error('Veymux service is unavailable'); process.exitCode = 1; return; }
+    const baseUrl = state.localUrl ?? `${state.scheme ?? 'http'}://${state.host === '0.0.0.0' ? 'localhost' : state.host}:${state.port}`;
+    process.exitCode = await executeWorkspaceCommand(options.workspace, {
+      request: (method, endpoint, body) => method === 'POST' ? postLocalJson(baseUrl, state.localApiToken!, endpoint, body) : getLocalJson(baseUrl, state.localApiToken!, endpoint, 30000, method),
+      self: () => resolveCurrentLocalSessionId(baseUrl, state.localApiToken!), stdin: readStdinText, write: line => console.log(line),
     });
     return;
   }

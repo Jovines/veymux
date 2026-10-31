@@ -531,6 +531,7 @@ function reorderSessionsByIds<T extends { id: string }>(items: T[], orderedIds: 
 }
 
 const CollaborationMainWorkspace = React.lazy(() => import('./lib/components/sidebar/CollaborationMainWorkspace'));
+const PersistentWorkspaces = React.lazy(() => import('./lib/components/workspaces/PersistentWorkspaces'));
 const TodoWorkspace = React.lazy(() => import('./lib/components/todos/TodoWorkspace'));
 
 /** One confirmation belongs to one live service/page, including the CSRF await. */
@@ -630,6 +631,7 @@ function App() {
     tmuxSessionName: session.tmuxSessionName,
   })));
   const mainCollaborationGroup = useCollaborationNavigation(state => state.groupId);
+  const persistentWorkspacesOpen = useCollaborationNavigation(state => state.workspacesOpen);
   const todoWorkspaceOpen = useCollaborationNavigation(state => state.todoOpen);
   const sessionDirectory = useSessionDirectory();
   const sessionLabels = React.useMemo(() => new Map(sessionDirectory.map(session => [session.sessionId, session])), [sessionDirectory]);
@@ -643,7 +645,7 @@ function App() {
   // active xterm still needs to replay history and complete its first fit.
   // Keep the boot surface until MultiTerminalView confirms that whole path.
   const [hasRestoredSessionChrome, setHasRestoredSessionChrome] = React.useState(false);
-  const workspaceActive = todoWorkspaceOpen || !!mainCollaborationGroup;
+  const workspaceActive = persistentWorkspacesOpen || todoWorkspaceOpen || !!mainCollaborationGroup;
   const showInitialRestore = useInitialRestoreGate(hasRestoredSessionChrome, workspaceActive);
   React.useEffect(() => {
     if (hasRestoredSessionChrome || workspaceActive) reportWorkspace({ rendered: true });
@@ -1938,7 +1940,7 @@ function App() {
   const [programRules, setProgramRules] = React.useState<ProgramLabelRule[]>(cachedProgramRules ?? []);
   const [programRulesLoaded, setProgramRulesLoaded] = React.useState(cachedProgramRules !== null);
   const [programRulesSaving, setProgramRulesSaving] = React.useState(false);
-  const terminalReferenceAvailable = !mainCollaborationGroup && !todoWorkspaceOpen
+  const terminalReferenceAvailable = !mainCollaborationGroup && !todoWorkspaceOpen && !persistentWorkspacesOpen
     && (!activeHistoryOverlay || activeHistoryOverlay === 'right-sidebar' || activeHistoryOverlay === 'right-sidebar-file-preview' || activeHistoryOverlay === 'left-sidebar')
     && !isLocalAccessOpen
     && !isNotificationsOpen
@@ -3246,7 +3248,7 @@ function App() {
   const body = (
     <div className="w-full h-full flex flex-col app-chrome-bg text-foreground">
       <main className="relative min-h-0 flex-1 overflow-visible px-0 pb-0 pt-0">
-        <CollaborationWorkspaceFrame rightInset={pinnedRightSidebarInset} workspace={todoWorkspaceOpen ? <React.Suspense fallback={<div className="absolute inset-0 flex items-center justify-center bg-[var(--chrome-bg)] text-sm text-muted-foreground">正在打开待办…</div>}><TodoWorkspace activeSessionId={activeSessionId} onOpenSidebar={handleToggleLeftSidebar} leftSidebarVisible={sidebarLeftOpen || showPinnedLeft} /></React.Suspense> : mainCollaborationGroup && <React.Suspense fallback={<div className="absolute inset-0 flex items-center justify-center bg-[var(--chrome-bg)] text-sm text-muted-foreground">正在打开协作工作区…</div>}><CollaborationMainWorkspace key={mainCollaborationGroup} groupId={mainCollaborationGroup} activeSessionId={activeSessionId} defaultSessionMode={newSessionMode} onOpenSidebar={handleToggleLeftSidebar} leftSidebarVisible={sidebarLeftOpen || showPinnedLeft} onToggleRightSidebar={handleToggleRightSidebar} rightSidebarOpen={sidebarRightOpen || showPinnedRight} /></React.Suspense>}>
+        <CollaborationWorkspaceFrame rightInset={pinnedRightSidebarInset} workspace={persistentWorkspacesOpen ? <React.Suspense fallback={<div className="p-4 text-sm text-muted-foreground">正在打开工作空间…</div>}><PersistentWorkspaces activeSessionId={activeSessionId} onOpenSidebar={handleToggleLeftSidebar} /></React.Suspense> : todoWorkspaceOpen ? <React.Suspense fallback={<div className="absolute inset-0 flex items-center justify-center bg-[var(--chrome-bg)] text-sm text-muted-foreground">正在打开待办…</div>}><TodoWorkspace activeSessionId={activeSessionId} onOpenSidebar={handleToggleLeftSidebar} leftSidebarVisible={sidebarLeftOpen || showPinnedLeft} /></React.Suspense> : mainCollaborationGroup && <React.Suspense fallback={<div className="absolute inset-0 flex items-center justify-center bg-[var(--chrome-bg)] text-sm text-muted-foreground">正在打开协作工作区…</div>}><CollaborationMainWorkspace key={mainCollaborationGroup} groupId={mainCollaborationGroup} activeSessionId={activeSessionId} defaultSessionMode={newSessionMode} onOpenSidebar={handleToggleLeftSidebar} leftSidebarVisible={sidebarLeftOpen || showPinnedLeft} onToggleRightSidebar={handleToggleRightSidebar} rightSidebarOpen={sidebarRightOpen || showPinnedRight} /></React.Suspense>}>
           <div
             data-veymux-window-header="true"
             className={`${isDesktopViewport ? 'absolute inset-x-0 top-0 z-20' : 'relative'} shrink-0 items-center gap-1 app-chrome-bg px-1 sm:px-1.5 transition-colors duration-500 ${
@@ -3557,7 +3559,7 @@ function App() {
         </CollaborationWorkspaceFrame>
       </main>
 
-      {!mainCollaborationGroup && !todoWorkspaceOpen && <AgentFloatingSessionButtons
+      {!mainCollaborationGroup && !todoWorkspaceOpen && !persistentWorkspacesOpen && <AgentFloatingSessionButtons
         reviewCount={agentTabCounts.review}
         runningSessions={runningSessionShortcuts}
         activeSessionId={activeSessionId}
@@ -3571,7 +3573,7 @@ function App() {
       {/* Settings modal (single page) */}
       <NewSessionShortcut
         onCreate={dispatchNewSession}
-        disabled={!activeSessionId || isDrawerOpen || quickSessionPending || !!mainCollaborationGroup || todoWorkspaceOpen}
+        disabled={!activeSessionId || isDrawerOpen || quickSessionPending || !!mainCollaborationGroup || todoWorkspaceOpen || persistentWorkspacesOpen}
         configureOpen={newSessionShortcutSettingsOpen}
         onConfigureClose={() => setNewSessionShortcutSettingsOpen(false)}
       />

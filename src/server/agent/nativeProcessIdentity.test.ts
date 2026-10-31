@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
-import { nativeIdentityDirectory, readNativeProcessIdentity, resolveProfileNativeIdentity } from './nativeProcessIdentity.js';
+import { nativeIdentityDirectory, readNativeProcessIdentity, readCodexProcessIdentity, resolveProfileNativeIdentity } from './nativeProcessIdentity.js';
 
 const resources: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of resources.splice(0).reverse()) await close(); });
@@ -122,4 +122,13 @@ it.skipIf(process.platform !== 'linux')('requires an actual kernel lock, not onl
   for (let i = 0; i < 100 && !fs.existsSync(path.join(f.root, 'ready')); i++) await new Promise(resolve => setTimeout(resolve, 20));
   const pid = Number(fs.readFileSync(path.join(f.root, 'ready'), 'utf8'));
   expect(await readNativeProcessIdentity(pid, f.config)).toMatchObject({ nativeId: null });
+});
+
+it.skipIf(process.platform !== 'linux')('verifies a native Codex kernel writer without sidecars and rejects multiple writers', async () => {
+  const one = await fixture();
+  fs.unlinkSync(path.join(one.root, 'original-native.owner.json'));
+  expect(await readCodexProcessIdentity(one.pid, one.root)).toEqual({ nativeId: 'original-native', outcome: 'verified' });
+  expect((await readNativeProcessIdentity(one.pid, one.config)).nativeId).toBeNull();
+  const many = await fixture(['thread-a', 'thread-b']);
+  expect(await readCodexProcessIdentity(many.pid, many.root)).toEqual({ nativeId: null, outcome: 'ambiguous' });
 });

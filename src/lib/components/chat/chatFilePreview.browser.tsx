@@ -234,3 +234,17 @@ it('still reports an actual page attempt to change the browser base address', as
   await page.getByRole('button', { name: '更多文件操作', exact: true }).click();
   await expect.element(page.getByText('页面尝试更改链接的解析地址，已阻止。', { exact: true })).toBeVisible();
 });
+
+for (const width of [1440, 390]) {
+  it(`previews long-line HTML and retains bounded source switching at ${width}px`, async () => {
+    fixture.text = html + '<!--' + 'x'.repeat(5000) + '-->';
+    await page.viewport(width, 844); mount(); await loaded();
+    await commands.filePreviewAction('expand');
+    expect((await commands.filePreviewAction('state'))?.text).toContain('审查意见已展开');
+    await page.getByRole('button', { name: '源码', exact: true }).click();
+    await expect.element(page.getByText('分段阅读', { exact: true })).toBeVisible();
+    expect(document.querySelector('iframe')).toBeNull();
+    await page.getByRole('button', { name: '预览', exact: true }).click();
+    await loaded();
+  });
+}

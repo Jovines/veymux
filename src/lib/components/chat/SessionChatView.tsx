@@ -11,13 +11,12 @@ import { useInputViewportDiagnostics } from '../../hooks/useInputViewportDiagnos
 import { clipboardEventContent } from '../../terminal/clipboardContent';
 import { hasReplyToLatestMessage, hasUnansweredMessage, mergeChatMessages, type ChatMessage } from './chatMessages';
 import { readChatHistory } from './chatHistoryRequest';
-import { SECURE_READY_EVENT } from '../../federation/connectionRecovery';
+import { useChatHistorySync } from './useChatHistorySync';
 import { useAppFeedback } from '../ui/AppFeedback';
 import { ChatLoading } from './ChatLoading';
 import { ChatDeliveryNotice } from './ChatDeliveryNotice';
 import { SessionModeWelcomeHint } from './SessionModeWelcomeHint';
 import { ChatFileNavigation } from './ChatFileNavigation';
-import { loadChatRichContent } from './chatRenderers';
 import { chatSnapshotGeneration, readChatSnapshot, saveChatSnapshot } from './chatSnapshot';
 import { useViewportKeyboardState } from '../../hooks/useViewportKeyboardState';
 import { usesTouchTerminalLayout } from '../../utils/touchTerminalLayout';
@@ -312,7 +311,6 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
     const items = payload.messages;
     if (!Array.isArray(items) || payload.updates !== undefined && !Array.isArray(payload.updates)) throw new Error('暂时无法读取对话，请重试');
     const incoming = [...payload.updates ?? [], ...items];
-    if (incoming.some(message => message.ui)) await loadChatRichContent();
     if (signal.aborted || sequence !== refreshSequence.current || currentSecureClient() !== client) return;
     setAgentAvailable(payload.agentAvailable === true);
     if (payload.chatIndex) useTerminalStore.getState().setSessionChatIndex(sessionId, payload.chatIndex);
@@ -349,7 +347,6 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
     try {
       const payload = await readChatHistory(sessionId, controller.signal, undefined, { before });
       if (!Array.isArray(payload.messages)) throw new Error('对话分页无效');
-      if (payload.messages.some(message => message.ui)) await loadChatRichContent();
       if (controller.signal.aborted || currentSecureClient() !== client || epoch !== historyEpoch.current || !inputScope.current.active) return;
       captureAnchor();
       pageState.current.hasOlder = payload.page?.hasOlder === true; setHasOlder(pageState.current.hasOlder);
@@ -374,24 +371,8 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
     if (!active) setOlderLoading(false);
     return () => { olderAbort.current?.abort(); olderAbort.current = undefined; olderBusy.current = false; };
   }, [active]);
-  useEffect(() => {
-    if (!visible) return;
-    const abort = new AbortController(); let fetching = false, failures = 0;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      if (fetching || document.visibilityState === 'hidden') return;
-      clearTimeout(timer); fetching = true;
-      try { await refresh(abort.signal); failures = 0; }
-      catch { if (!abort.signal.aborted) { failures++; setSyncInterrupted(true); setLoading(false); } }
-      finally {
-        fetching = false;
-        if (!abort.signal.aborted) timer = setTimeout(() => void poll(), Math.min(30_000, 2500 * 2 ** failures));
-      }
-    };
-    void poll();
-    window.addEventListener('online', poll); window.addEventListener(SECURE_READY_EVENT, poll); document.addEventListener('visibilitychange', poll);
-    return () => { abort.abort(); clearTimeout(timer); window.removeEventListener('online', poll); window.removeEventListener(SECURE_READY_EVENT, poll); document.removeEventListener('visibilitychange', poll); };
-  }, [visible, refresh]);
+  const historySyncFailed = useCallback(() => { setSyncInterrupted(true); setLoading(false); }, []);
+  useChatHistorySync(sessionId, visible, refresh, historySyncFailed);
   useEffect(() => () => { generation.current++; }, []);
   useEffect(() => { try { sessionStorage.setItem(`${storageKey}:draft`, draft); } catch { /* Storage may be unavailable. */ } }, [storageKey, draft]);
   useEffect(() => { try { if (pending) sessionStorage.setItem(`${storageKey}:pending`, JSON.stringify(pending)); else sessionStorage.removeItem(`${storageKey}:pending`); } catch { /* Keep the in-memory draft. */ } }, [storageKey, pending]);
@@ -417,7 +398,6 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
         if (!current()) return;
         if (!Array.isArray(payload.messages) || !payload.messages.some(message => message.id === id)) throw new Error('原消息已不可用');
         if (conversation && payload.chatIndex?.conversationId && conversation !== payload.chatIndex.conversationId) throw new Error('原消息已不可用');
-        if (payload.messages.some(message => message.ui)) await loadChatRichContent();
         if (!current()) return;
         if (payload.chatIndex) useTerminalStore.getState().setSessionChatIndex(sessionId, payload.chatIndex);
         replaceReplyPage(payload.messages, { hasOlder: payload.page?.hasOlder === true, hasNewer: payload.page?.hasNewer === true }, payload.revision);
@@ -576,7 +556,6 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
         const payload = await readChatHistory(sessionId, AbortSignal.timeout(15000), undefined, { around: id });
         if (sequence !== refreshSequence.current || currentSecureClient() !== client || !visibleRef.current) return;
         if (!Array.isArray(payload.messages) || !payload.messages.some(message => message.id === id)) throw new Error('暂时无法读取对话');
-        if (payload.messages.some(message => message.ui)) await loadChatRichContent();
         if (sequence !== refreshSequence.current || currentSecureClient() !== client || !visibleRef.current) return;
         if (payload.chatIndex) useTerminalStore.getState().setSessionChatIndex(sessionId, payload.chatIndex);
         pageState.current.hasOlder = payload.page?.hasOlder === true; setHasOlder(pageState.current.hasOlder);

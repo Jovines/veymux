@@ -1,5 +1,7 @@
+import { WorkspaceStore } from '../workspaces/store.js';
+import { WorkspaceRunner, workspaceRoutes } from '../workspaces/routes.js';
 import { watchAtomicFile } from '../utils/watchAtomicFile.js';
-import { prepareCodexThread, codexColdLaunchArgv, codexPreparedResumeCommand } from '../agent/codexLaunchPreparation.js';
+import { codexColdLaunchArgv } from '../shared/codexLaunchCommand.js';
 import { validateSharedChatTarget } from '../agent/sharedChatTarget.js';
 import { normalizeAgentLaunchAttempt, replayAgentLaunchAttempt, type AgentLaunchAttempt } from '../agent/agentLaunchAttempt.js';
 import { shouldAutomaticallyRecoverTmuxIncident } from '../utils/tmuxRecovery.js';
@@ -24,7 +26,7 @@ import { isConfirmedEmptyTmuxServer } from '../utils/tmuxEmptyServerProbe.js';
 import { getSessionPresentation } from '../utils/sessionDisplayName.js';
 import { integrationError } from '../agent/integrationStore.js';
 import { assertNativeResumeAvailable, collectNativeResumeOwnerCandidates, type ShellVerificationFailure } from '../agent/nativeResumeOwner.js';
-import { nativeIdentityDirectory, readNativeProcessIdentity, resolveProfileNativeIdentity, type NativeProcessIdentityConfig } from '../agent/nativeProcessIdentity.js';
+import { nativeIdentityDirectory, readNativeProcessIdentity, readCodexProcessIdentity, resolveProfileNativeIdentity, type NativeProcessIdentityConfig } from '../agent/nativeProcessIdentity.js';
 import { hasUniqueForegroundResumeGroup, readForegroundResumeIdentity } from '../agent/foregroundResumeIdentity.js';
 import { closeSessionRuntime, foregroundProcessInstance, processStartIdentity, type SessionCloseTarget } from '../agent/sessionManagement.js';
 import { releaseSessionRuntime } from '../agent/sessionLifecycle.js';
@@ -39,6 +41,7 @@ import { PtySpawnBackoff, PtySpawnDeferredError } from '../utils/ptySpawnBackoff
 import { collaborationGroupRoutes } from '../agent/collaborationGroupRoutes.js';
 import { TerminalClientAttachment } from '../utils/terminalClientAttachment.js';
 import { filterTerminalVersionReplies, TerminalVersionReplies } from '../utils/terminalVersionReplies.js';
+import { TerminalMouseInput } from '../utils/terminalMouseInput.js';
 import { TerminalPasteBuffer } from '../utils/terminalPasteBuffer.js';
 import { SharedSessionSampler, SharedSnapshotCache, type SampleEvent } from '../utils/sharedSampling.js';
 import { batchTmuxOptions, TmuxMetadataWriter } from '../utils/tmuxMetadataWriter.js';
@@ -274,9 +277,9 @@ const execFileAsync = promisify(execFile);
 const VEYMUX_DIR = `${os.homedir()}/.veymux`;
 const sessionViewModes = new SessionViewModeStore(`${VEYMUX_DIR}/session-view-modes.json`);
 const automationStore = new AutomationStore(`${VEYMUX_DIR}/automations.json`);
-const todoStore = new TodoStore(`${VEYMUX_DIR}/todos.json`);
-export const collaborationTaskStore = new CollaborationTaskStore(`${VEYMUX_DIR}/collaboration-tasks.json`);
-export const collaborationStore = new CollaborationStore(`${VEYMUX_DIR}/collaboration-groups.json`);
+const todoStore = new TodoStore(`${VEYMUX_DIR}/todos.json`, { backend: 'sqlite' });
+export const collaborationTaskStore = new CollaborationTaskStore(`${VEYMUX_DIR}/collaboration-tasks.json`, { backend: 'sqlite' });
+export const collaborationStore = new CollaborationStore(`${VEYMUX_DIR}/collaboration-groups.json`, undefined, { backend: 'sqlite' });
 const collaborationRouting = new CollaborationRoutingStore(`${VEYMUX_DIR}/collaboration-routing.json`);
 let sharedChatAccessCheck: ((subjectId: string, sessionId: string) => boolean) | undefined;
 export function configureSharedChatAccess(check: typeof sharedChatAccessCheck): void { sharedChatAccessCheck = check; }
@@ -409,6 +412,8 @@ interface TerminalSession {
   createdAt: number;
   hasWrittenData: boolean;
   activeProgram: {
+    processPid?: number;
+    processComm?: string;
     command: string | null;
     source: 'tmux-pane' | 'tmux-tty' | 'shell-tty' | 'shell-pid' | 'unknown';
     rawArgs: string | null;
@@ -1123,7 +1128,10 @@ const shutdownWithRecordings = async () => {
   caffeinateManager.shutdown();
   // Give the MP4 muxer a chance to write its trailer before the service exits.
   try { await Promise.all([androidRecordings.stopAll(), tmuxClientReaper.shutdown()]); }
-  finally { process.exit(0); }
+  finally {
+    todoStore.close(); collaborationTaskStore.close(); collaborationStore.close();
+    process.exit(0);
+  }
 };
 process.on('SIGTERM', () => { void shutdownWithRecordings(); });
 process.on('SIGINT', () => { void shutdownWithRecordings(); });
@@ -2184,8 +2192,7 @@ async function writeAutomaticTerminalPrompt(frontendSessionId: string, prompt: s
   const record = globalSessionState.sessions.find(candidate => candidate.sessionId === frontendSessionId);
   if (!record) throw new Error('SESSION_REMOVED');
   const assertCurrent = launchGuard ?? terminalInputGuard(record);
-  const argv = launchGuard && record.agentLaunchCheck?.agentSlug === 'codex' && !record.agentLaunchCheck.nativeSessionId
-    ? codexColdLaunchArgv(prompt) : null;
+  const trackedLaunch = Boolean(launchGuard && record.agentLaunchCheck?.agentSlug === 'codex');
   const attemptId = requestId ?? record.agentLaunchCheck?.id;
   const commandHash = createHash('sha256').update(prompt).digest('hex');
   if (launchGuard && attemptId && replayAgentLaunchAttempt(record.agentLaunchAttempt, attemptId, commandHash) === 'submitted') return;
@@ -2199,25 +2206,10 @@ async function writeAutomaticTerminalPrompt(frontendSessionId: string, prompt: s
     await persistGlobalStateNow(true);
     assertCurrent('runtime_resolved');
   };
-  if (argv && attemptId) {
-    await saveAttempt('preparing');
-    try {
-      const prepared = await prepareCodexThread(argv, record.cwd || os.homedir());
-      const nativeSessionId = prepared.sessionId;
-      assertCurrent('runtime_resolved');
-      const latest = globalSessionState.sessions.find(candidate => candidate.sessionId === frontendSessionId)!;
-      upsertGlobalSessionRecord({ ...latest,
-        agentResume: { slug: 'codex', sessionId: nativeSessionId, launchArgv: prepared.launchArgv, updatedAt: Date.now() },
-      }, { expectedGeneration: latest.agentLaunchGeneration ?? null, expectedCheckId: latest.agentLaunchCheck?.id ?? null,
-        generation: latest.agentLaunchGeneration ?? null, check: latest.agentLaunchCheck ? { ...latest.agentLaunchCheck, nativeSessionId } : null });
-      await saveAttempt('prepared');
-      prompt = codexPreparedResumeCommand(prepared.launchArgv, nativeSessionId);
-    } catch (error) { await saveAttempt('failed'); throw error; }
-  }
   const write = await automaticTerminalInput(globalSessionState.sessions.find(candidate => candidate.sessionId === frontendSessionId)!, assertCurrent, progress);
-  if (argv && attemptId) await saveAttempt('unconfirmed');
+  if (trackedLaunch && attemptId) await saveAttempt('unconfirmed');
   await write(prompt);
-  if (argv && attemptId) await saveAttempt('submitted');
+  if (trackedLaunch && attemptId) await saveAttempt('submitted');
 }
 
 async function deliverAutomationPromptWhenReady(backendSessionId: string, prompt: string): Promise<void> {
@@ -2649,6 +2641,30 @@ async function refreshCollaborationAgentIdentity(
   session.activeProgram = activeProgram;
   persistActiveProgramBinding(backendSessionId, activeProgram?.command);
   syncAgentIdentity(backendSessionId, session);
+  await discoverCodexSessionIdentity(backendSessionId, session);
+}
+
+const codexIdentityReads = new WeakSet<TerminalSession>();
+async function discoverCodexSessionIdentity(backendSessionId: string, session: TerminalSession): Promise<void> {
+  const program = session.activeProgram;
+  if (session.agent?.slug !== 'codex' || !program?.processPid || codexIdentityReads.has(session)) return;
+  codexIdentityReads.add(session);
+  try {
+    const identity = await observeProgramNativeIdentity(session.agent, program);
+    if (session.activeProgram !== program || identity.failure || !identity.nativeId) return;
+    const record = globalSessionState.sessions.find(candidate => candidate.backendSessionId === backendSessionId);
+    if (!record || terminalSessions.get(backendSessionId) !== session) return;
+    const state = session.agentSession;
+    if (state) state.sessionId = identity.nativeId;
+    const launchArgv = splitCommandToArgv(program.rawArgs ?? 'codex');
+    if (record.agentResume?.slug === 'codex' && record.agentResume.sessionId === identity.nativeId
+      && JSON.stringify(record.agentResume.launchArgv) === JSON.stringify(launchArgv)) return;
+    upsertGlobalSessionRecord({ ...record, agentResume: {
+      slug: 'codex', sessionId: identity.nativeId, launchArgv, updatedAt: Date.now(),
+    } });
+    schedulePersistGlobalState();
+    broadcastAgentStatus(backendSessionId, session);
+  } finally { codexIdentityReads.delete(session); }
 }
 
 function deliverCollaborationInboxWhenAgentReady(frontendSessionId: string): void {
@@ -5314,9 +5330,11 @@ async function observeProgramNativeIdentity(agent: AgentInfo | null, program: {
 } | null, override?: NativeProcessIdentityConfig): Promise<{ nativeId: string | null; source: 'argv' | 'linux-flock-owner' | null;
   failure: 'NATIVE_SESSION_IDENTITY_CONFLICT' | 'NATIVE_SESSION_IDENTITY_AMBIGUOUS' | 'NATIVE_SESSION_PROCESS_CHANGED' | 'NATIVE_SESSION_OWNERSHIP_UNCONFIRMED' | null }> {
   const fromArgs = agent && program?.rawArgs ? inferResumeSessionId(agent, splitCommandToArgv(program.rawArgs)) : null;
-  const config = agent ? override ?? getPluginNativeIdentityConfig(agent.slug) : undefined;
+  const config = agent ? override ?? getPluginNativeIdentityConfig(agent.slug) ?? (agent.slug === 'codex' ? { kind: 'linux-flock-owner' as const, directory: path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'thread-writer-locks') } : undefined) : undefined;
   if (config && program?.processPid) {
-    const proof = await readNativeProcessIdentity(program.processPid, config, program.processComm, program.rawArgs ?? undefined);
+    const proof = agent?.slug === 'codex' && !override && !getPluginNativeIdentityConfig(agent.slug)
+      ? await readCodexProcessIdentity(program.processPid, config.directory, program.processComm, program.rawArgs ?? undefined)
+      : await readNativeProcessIdentity(program.processPid, config, program.processComm, program.rawArgs ?? undefined);
     if (proof.outcome === 'ambiguous' || proof.outcome === 'process_changed' || proof.outcome === 'unconfirmed') return { nativeId: null, source: null,
       failure: proof.outcome === 'ambiguous' ? 'NATIVE_SESSION_IDENTITY_AMBIGUOUS'
         : proof.outcome === 'unconfirmed' ? 'NATIVE_SESSION_OWNERSHIP_UNCONFIRMED' : 'NATIVE_SESSION_PROCESS_CHANGED' };
@@ -5505,7 +5523,7 @@ async function sampleTerminalSession(sessionId: string, session: TerminalSession
   const tmuxName = session.tmuxSessionName;
   const layout = session.mode === 'tmux' && tmuxName ? await getCachedTmuxLayout(tmuxName) : null;
   const activePane = layout ? getActivePaneFromLayout(layout) : null;
-  const resolved = activePane ? await resolveTmuxPaneProgram(activePane) : null;
+  const resolved = activePane ? await resolveTmuxPaneProgram(activePane, true) : null;
   const activeProgram = layout
     ? (resolved ? { ...resolved, updatedAt: Date.now() } : getActiveProgramFromTmuxLayout(layout))
     : await getCachedShellActiveProgram(sessionId, session);
@@ -5518,6 +5536,7 @@ async function sampleTerminalSession(sessionId: string, session: TerminalSession
   session.activeProgram = activeProgram;
   if (programChanged) persistActiveProgramBinding(sessionId, activeProgram?.command);
   if (programChanged || !sampledProgramSessions.has(session) || session.agentLeftAt !== null) syncAgentIdentity(sessionId, session);
+  await discoverCodexSessionIdentity(sessionId, session);
   sampledProgramSessions.add(session);
 
   const events: SampleEvent[] = [{
@@ -6382,6 +6401,13 @@ function recordSessionOutputActivity(sessionId: string, session: TerminalSession
   session.outputActivity.record();
 }
 
+const terminalMouseInputs = new WeakMap<TerminalSession, TerminalMouseInput>();
+function mouseInputFor(session: TerminalSession): TerminalMouseInput {
+  let guard = terminalMouseInputs.get(session);
+  if (!guard) { guard = new TerminalMouseInput(); terminalMouseInputs.set(session, guard); }
+  return guard;
+}
+
 /**
  * The PTY output pipeline: history append + OSC sniffing + push. Live output
  * runs with broadcast on; pty-host *replay* (adoption after a server restart)
@@ -6389,6 +6415,7 @@ function recordSessionOutputActivity(sessionId: string, session: TerminalSession
  * prompt-state, agent sessions) without re-sending stale output to clients.
  */
 function processSessionOutput(sessionId: string, session: TerminalSession, data: string, opts: { broadcast: boolean }): void {
+  mouseInputFor(session).observe(data);
   const home = (process.env.HOME || '/root').replace(/\/+$/, '') || '/';
   if (opts.broadcast) {
     session.lastActivity = Date.now();
@@ -7652,6 +7679,19 @@ const todoRuntime: TodoRuntime = {
   },
 };
 const todoRunner = new TodoRunner(todoStore, todoRuntime);
+const persistentWorkspaces = new WorkspaceStore(`${VEYMUX_DIR}/workspaces`);
+const workspaceRunner = new WorkspaceRunner(persistentWorkspaces, async (sessionId, prompt) => {
+  const record = globalSessionState.sessions.find(candidate => candidate.sessionId === sessionId);
+  const backend = record?.backendSessionId ? terminalSessions.get(record.backendSessionId) : null;
+  if (!record || !backend) throw new Error('关联会话不在线，请打开会话或在设置中更换');
+  if (!record.agentLaunchCheck && !canDeliverPromptToAgent(backend)) throw new Error('关联会话没有运行中的 Agent，请先启动 Agent');
+  await deliverAutomationPromptWhenReady(record.backendSessionId!, prompt);
+});
+router.use('/operations/workspaces', workspaceRoutes(persistentWorkspaces, workspaceRunner,
+  id => globalSessionState.sessions.some(session => session.sessionId === id)));
+const workspaceTimer = setInterval(() => { try { workspaceRunner.tick(); } catch { console.warn('[workspaces] Scheduled update failed'); } }, 15000);
+workspaceTimer.unref?.();
+
 router.use('/operations/todos', todoRoutes(todoStore, todoRunner, todoRuntime));
 export function todoWebhookRouter() { return createTodoWebhookRouter(todoStore, todoRunner); }
 
@@ -9875,7 +9915,7 @@ router.post('/:sessionId/input', express.text({ type: '*/*' }), async (req, res)
     await serializeTerminalInput(session.ptyProcess, async () => {
       if (terminalSessions.get(sessionId) !== session) throw new Error('TERMINAL_INPUT_TARGET_CHANGED');
       for (const part of parts) {
-        const input = session.mode === 'tmux' ? filterTerminalVersionReplies(part) : part;
+        const input = mouseInputFor(session).filter(session.mode === 'tmux' ? filterTerminalVersionReplies(part) : part);
         if (input) session.ptyProcess.write(input);
       }
     });
@@ -10594,10 +10634,10 @@ export function handleTerminalWebSocket(
     session.lastActivity = Date.now();
     if (attachment) attachment.write(data);
     else if (session.mode === 'tmux') return enqueueTmuxIo(session, async () => {
-      const input = filterTerminalVersionReplies(data);
+      const input = mouseInputFor(session).filter(filterTerminalVersionReplies(data));
       if (input) session.ptyProcess.write(input);
     });
-    else session.ptyProcess.write(data);
+    else { const input = mouseInputFor(session).filter(data); if (input) session.ptyProcess.write(input); }
   }), error => {
     if (ws.readyState !== ws.OPEN) return;
     ws.send(JSON.stringify({ type: 'error', error: error.message }));

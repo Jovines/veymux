@@ -5,7 +5,7 @@ import { parseChatContent, type ChatReference } from './chatReferences';
 import { ChatMessageViewport } from './ChatMessageViewport';
 import { LoadingSpinner } from '../ui/Loading';
 import { ChatMarkdown } from './ChatMarkdown';
-import { getChatRichContent } from './chatRenderers';
+import { getChatRichContent, loadChatRichContent } from './chatRenderers';
 import { attachmentToken } from './chatComposerContent';
 import { parseChatDisplayDraft } from './chatDisplayContent';
 import { ChatAttachmentCards } from './ChatAttachmentCards';
@@ -67,6 +67,17 @@ export const ChatTimeline = memo(function ChatTimeline({ messages, agentName, ag
   onCopy: (text: string, id: string) => void; onReference: (message: ChatMessage, selected?: string) => void;
 }) {
   const RichContent = getChatRichContent();
+  const needsRenderer = messages.some(message => !!message.ui);
+  const [rendererAttempt, setRendererAttempt] = useState(0);
+  const [rendererFailed, setRendererFailed] = useState(false);
+  const [, rendererReady] = useState(0);
+  useEffect(() => {
+    if (!needsRenderer || RichContent) return;
+    let active = true;
+    setRendererFailed(false);
+    void loadChatRichContent().then(() => { if (active) rendererReady(value => value + 1); }, () => { if (active) setRendererFailed(true); });
+    return () => { active = false; };
+  }, [needsRenderer, RichContent, rendererAttempt]);
   const originals = useMemo(() => new Map(messages.filter(message => message.role === 'user').map(message => [message.id, message])), [messages]);
   const groupKeys = useRef(new Map<string, string>());
   const turns = useMemo(() => chatTurns(messages).map(turn => {
@@ -105,10 +116,10 @@ export const ChatTimeline = memo(function ChatTimeline({ messages, agentName, ag
     </span></ChatUserMessage></ChatMessageViewport>;
     return <article key={turn.id} data-chat-turn="assistant" className="w-full">
       <ChatAgentHeader name={agentName} slug={agentSlug} />
-      <div className="chat-replies min-w-0">{turn.messages.map((message, index) => <ChatMessageViewport key={message.id} id={message.id} root={scrollRoot} nearby={nearbyIds} located={locatedMessageId === message.id} unread={unreadIds?.includes(message.id)} viewing={viewing && !message.ui?.streaming} onViewed={onViewed}><div data-chat-message={message.id} data-actions-open={openActions === message.id || undefined} className="chat-reply min-w-0">
+      <div className="chat-replies min-w-0">{turn.messages.map((message, index) => <ChatMessageViewport key={message.id} id={message.id} root={scrollRoot} nearby={nearbyIds} located={locatedMessageId === message.id} unread={unreadIds?.includes(message.id)} viewing={viewing && !message.ui?.streaming && (!message.ui || !!RichContent)} onViewed={onViewed}><div data-chat-message={message.id} data-actions-open={openActions === message.id || undefined} className="chat-reply min-w-0">
         {message.replyTo && message.replyTo !== turn.messages[index - 1]?.replyTo && <ChatReplyTarget message={message} original={originals.get(message.replyTo)} onJump={onJumpToReply} loading={locatingReply === message.id} />}
         <div data-chat-message-content className="session-chat-markdown veymux-native-select min-w-0 break-words">
-          {message.ui && RichContent ? <RichContent key={message.id} message={message} sessionId={sessionId} canWrite={uiWritable} onAction={onAction} onReference={canWrite ? text => onReference(message, text) : undefined} /> : <ChatMarkdown content={message.content} />}
+          {message.ui && RichContent ? <RichContent key={message.id} message={message} sessionId={sessionId} canWrite={uiWritable} onAction={onAction} onReference={canWrite ? text => onReference(message, text) : undefined} /> : message.ui ? <div role="status" className="min-h-16 py-3 text-sm text-muted-foreground">{rendererFailed ? <><ChatMarkdown content={message.content} /><button type="button" className="mt-2 min-h-11 rounded-lg px-3 hover:bg-surface-2" onClick={() => setRendererAttempt(value => value + 1)}>重新加载交互内容</button></> : <span className="inline-flex items-center gap-2"><LoadingSpinner size={14} />正在加载交互内容…</span>}</div> : <ChatMarkdown content={message.content} />}
         </div>
         <div data-chat-message-actions className="chat-reply-meta flex items-center gap-2">
           <div data-chat-reply-leading className="flex min-w-0 flex-1 items-center gap-2">

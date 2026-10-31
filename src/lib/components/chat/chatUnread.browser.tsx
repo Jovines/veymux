@@ -320,3 +320,13 @@ it.each([1280, 390, 320])('shows a restrained question label for replies to diff
   }
   await page.screenshot({ path: `/tmp/veymux-reply-context-${width}.png` });
 });
+
+it.each([1280, 390])('loads a notified reply without waiting for the polling interval at width %i', async width => {
+  const messages = [reply(1)];
+  await mount(width, messages, ['reply-1']);
+  await expect.element(page.getByText(messages[0].content)).toBeVisible();
+  const next = reply(2);
+  messages.push(next);
+  useTerminalStore.getState().setSessionChatIndex(id, { conversationId: 'conversation', messageIds: messages.map(message => message.id), viewedMessageIds: ['reply-1'] });
+  await expect.poll(() => document.querySelector('[data-chat-message="reply-2"]')?.textContent, { timeout: 900, interval: 25 }).toContain(next.content);
+});

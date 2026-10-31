@@ -11,6 +11,8 @@ import { currentSecureClient, readWithSecureReconnect, secureSocket } from '../f
 import { TRANSPORT_RENEWED_CODE, TRANSPORT_RENEWED_REASON } from '../federation/transportLifecycle';
 import { clearPreviewResourceCache, fetchPreviewResource } from '../utils/previewResourceCache';
 import { loginFailureReason, passwordLoginFailure, type LoginFailureReason } from '../federation/passwordLoginFailure';
+import { isTmuxMouseOrFocusInput } from './copyModeInput';
+import { isTerminalResponse } from './terminalResponse';
 import type {
   TerminalSession,
   TerminalStreamEvent,
@@ -476,7 +478,7 @@ interface WsConnection {
 const wsConnections = new Map<string, WsConnection>();
 const outputSubscriptions = new Map<string, boolean>();
 
-interface PendingTerminalInput { readonly message: string; readonly bytes: number; readonly requiresCopyModeExit?: boolean }
+interface PendingTerminalInput { readonly message: string; readonly bytes: number; readonly requiresCopyModeExit?: boolean; readonly displaySocket?: WebSocket }
 interface PendingInputQueue { readonly items: Array<PendingTerminalInput | undefined>; head: number; bytes: number }
 
 export function getTerminalConnectionQuality(sessionId: string) {
@@ -545,6 +547,9 @@ function flushPendingInputs(c: WsConnection): TerminalInputError | undefined {
   while (queue.head < queue.items.length) {
     const pending = queue.items[queue.head];
     if (!pending) { queue.head++; compactPendingInputs(queue); continue; }
+    if (pending.displaySocket && pending.displaySocket !== c.ws) {
+      queue.bytes -= pending.bytes; queue.items[queue.head++] = undefined; compactPendingInputs(queue); continue;
+    }
     if (pending.requiresCopyModeExit && c.copyModeInput !== true) {
       if (c.copyModeInput === undefined) return undefined; // Wait for the new connection's capabilities.
       return failPendingInputs(c, new TerminalInputError('The reconnected server cannot safely resume this input; please type it again'));
@@ -1169,7 +1174,8 @@ function enqueueTerminalInput(conn: WsConnection, data: string, exitCopyMode = f
   }
   const queue = conn.pendingInputs;
   if (queue.bytes + bytes > INPUT_QUEUE_MAX_BYTES) throw new TerminalInputError('Terminal input queue is full; retry after the connection recovers');
-  queue.items.push({ message, bytes, ...(exitCopyMode ? { requiresCopyModeExit: true } : {}) });
+  const displaySocket = isTmuxMouseOrFocusInput(data) || isTerminalResponse(data) ? conn.ws : undefined;
+  queue.items.push({ message, bytes, ...(exitCopyMode ? { requiresCopyModeExit: true } : {}), ...(displaySocket ? { displaySocket } : {}) });
   queue.bytes += bytes;
   // CONNECTING retains the bounded queue until onopen; OPEN tries to flush.
   if (conn.ws.readyState === WebSocket.OPEN) {
@@ -1203,6 +1209,9 @@ export async function sendTerminalInput(
   data: string
 ): Promise<void> {
   const conn = wsConnections.get(sessionId);
+  // Reports belong to this live display stream. Replaying them after reconnect
+  // or through the fallback PTY can feed obsolete mouse modes into a shell.
+  if ((isTmuxMouseOrFocusInput(data) || isTerminalResponse(data)) && conn?.ws.readyState !== WebSocket.OPEN) return;
   if (conn && (conn.ws.readyState === WebSocket.OPEN || conn.ws.readyState === WebSocket.CONNECTING)) {
     enqueueTerminalInput(conn, data);
     return;

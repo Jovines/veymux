@@ -100,14 +100,14 @@ function writeLeftSidebarWidth(width: number): void {
 }
 
 export function readRightSidebarWidth(): number {
-  if (typeof window === 'undefined') return 760;
+  if (typeof window === 'undefined') return 560;
   try {
     const stored = window.localStorage.getItem(RIGHT_SIDEBAR_WIDTH_KEY);
-    if (!stored) return 760;
+    if (!stored) return 560;
     const parsed = parseInt(stored, 10);
-    return Number.isFinite(parsed) && parsed >= RIGHT_SIDEBAR_MIN_WIDTH_PX ? parsed : 760;
+    return Number.isFinite(parsed) && parsed >= RIGHT_SIDEBAR_MIN_WIDTH_PX ? parsed : 560;
   } catch {
-    return 760;
+    return 560;
   }
 }
 
