@@ -50,7 +50,7 @@ sudo apt-get update
 sudo apt-get install -y tmux
 ```
 
-If `node-pty` needs compilation, install Xcode Command Line Tools on macOS (`xcode-select --install`), or `build-essential` and `python3` on Ubuntu / Debian. Behavior on WSL2, other Linux distributions, and mobile devices depends on the actual environment.
+Terminal I/O uses tmux 3.4+ control mode and requires no Node PTY addon compilation. Other native dependencies, including SQLite, may still need build tools if a matching prebuild is unavailable. Behavior on WSL2, other Linux distributions, and mobile devices depends on the actual environment.
 
 On macOS, installation, startup repair, and automatic updates resolve the SDK, `clang`, and `clang++` from the selected Xcode / Command Line Tools, preserving explicit `DEVELOPER_DIR`, `SDKROOT`, `CC`, and `CXX` settings. To select Xcode for one installation without changing the global selection:
 
@@ -220,9 +220,9 @@ npm test -- --run        # One test run
 npm run build           # Build web client and server
 ```
 
-Build output lives in `dist/client/` and `dist/server/`. Start built output with `npm start`. To build and install the CLI globally from source, use `./install-local.sh`; it also rebuilds `node-pty`. See [CONTRIBUTING.md](CONTRIBUTING.md) for review and verification expectations.
+Build output lives in `dist/client/` and `dist/server/`. Start built output with `npm start`. To build and install the CLI globally from source, use `./install-local.sh`; terminal I/O does not build or load `node-pty`. See [CONTRIBUTING.md](CONTRIBUTING.md) for review and verification expectations.
 
-The stack includes React, TypeScript, Vite, xterm.js, Zustand, Tailwind CSS, Express, ws, node-pty, tmux, and Rust/Tauri for the macOS client.
+The stack includes React, TypeScript, Vite, xterm.js, Zustand, Tailwind CSS, Express, ws, tmux control mode, and Rust/Tauri for the macOS client.
 
 ## FAQ
 
@@ -230,7 +230,7 @@ The stack includes React, TypeScript, Vite, xterm.js, Zustand, Tailwind CSS, Exp
 
 **Will closing the client stop my work?** Not in tmux mode. Destroying a session, killing its process, or shutting down the host does stop it.
 
-**Why does terminal creation fail?** Check `node --version`, `tmux -V`, `veymux --status`, and `~/.veymux/server.log`. Common causes are an old Node.js runtime, missing tmux, or a failed native `node-pty` installation.
+**Why does terminal creation fail?** Check `node --version`, `tmux -V`, `veymux --status`, and `~/.veymux/server.log`. Common causes are an old Node.js runtime, missing tmux, or tmux older than 3.4. New sessions use tmux; plain Shell mode has been retired.
 
 **Why do I still see the old UI after updating?** Restart the service after the CLI update, accept the page update, and reload. If the phone PWA retains older resources, fully close and reopen it.
 

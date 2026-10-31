@@ -5,7 +5,7 @@ export interface AttachedPty {
   pid?: number;
   onData(handler: (data: string) => void): { dispose(): void };
   onExit(handler: (event: { exitCode: number; signal?: number | null }) => void): { dispose(): void };
-  write(data: string): void;
+  write(data: string): void | Promise<void>;
   resize(cols: number, rows: number): void;
   kill(): void;
 }
@@ -56,9 +56,9 @@ export class TerminalClientAttachment {
     return true;
   }
 
-  write(data: string): void {
+  write(data: string): void | Promise<void> {
     const input = this.mouseInput.filter(this.versionReplies.filter(data));
-    if (input) this.process?.write(input);
+    if (input) return this.process?.write(input);
   }
   resize(cols: number, rows: number): boolean {
     if (!this.process) return false;

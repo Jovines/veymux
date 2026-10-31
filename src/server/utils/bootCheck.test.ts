@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 const fixture = vi.hoisted(() => ({ root: '', ensure: vi.fn(), probe: vi.fn(), rebuild: vi.fn(), clear: vi.fn(), tmux: vi.fn() }));
-vi.mock('./ensureNodePty.js', () => ({ ensureNodePty: fixture.ensure }));
 vi.mock('node:os', async original => {
   const actual = await original<typeof import('node:os')>();
   return { ...actual, default: { ...actual, homedir: () => fixture.root } };
@@ -26,25 +25,21 @@ it('rechecks dependencies despite a successful marker from another Node installa
   fixture.tmux.mockReturnValue({ ok: false, installed: false, error: 'removed tmux' });
   const { runBootChecks } = await import('./bootCheck.js');
   expect(runBootChecks().tmux.ok).toBe(false);
-  expect(fixture.probe).toHaveBeenCalled();
+  expect(fixture.probe).not.toHaveBeenCalled();
   expect(fs.existsSync(marker)).toBe(false);
 });
-it('repairs an addon, clears cached native modules and probes again', async () => {
-  fixture.probe.mockImplementationOnce(() => { throw new Error('old ABI'); });
-  const { runBootChecks } = await import('./bootCheck.js');
-  expect(runBootChecks().nodePty).toEqual({ ok: true, rebuilt: true });
-  expect(fixture.rebuild).toHaveBeenCalledWith(path.join(fixture.root, 'node-pty'), { timeout: 120_000 });
-  expect(fixture.clear).toHaveBeenCalled(); expect(fixture.probe).toHaveBeenCalledTimes(2);
-  runBootChecks(); expect(fixture.probe).toHaveBeenCalledTimes(2);
+it('never probes or rebuilds a Node PTY addon for control-mode terminals', async () => {
+  fixture.ensure.mockImplementation(() => { throw new Error('native addon must not load'); });
+  const { runBootChecks, formatBootCheckReport } = await import('./bootCheck.js');
+  const checks = runBootChecks();
+  expect(checks.tmux.ok).toBe(true);
+  expect(formatBootCheckReport(checks, false).join('')).not.toContain('node-pty');
+  expect(fixture.ensure).not.toHaveBeenCalled(); expect(fixture.probe).not.toHaveBeenCalled();
+  expect(fixture.rebuild).not.toHaveBeenCalled();
 });
-it('keeps Darwin patch failures fatal without trying an unpatched fallback', async () => {
-  fixture.ensure.mockImplementation(() => { throw new Error('patched rebuild failed'); });
-  const { runBootChecks } = await import('./bootCheck.js');
-  expect(runBootChecks().nodePty).toMatchObject({ ok: false, error: expect.stringContaining('patched rebuild failed') });
-  expect(fixture.rebuild).not.toHaveBeenCalled(); expect(fixture.probe).not.toHaveBeenCalled();
-});
-it('reports a repair that still cannot create a terminal as a failure', async () => {
-  fixture.probe.mockImplementation(() => { throw new Error('spawn failed'); });
-  const { runBootChecks } = await import('./bootCheck.js');
-  expect(runBootChecks().nodePty).toMatchObject({ ok: false, error: expect.stringContaining('spawn failed') });
+it('reports missing tmux without offering a shell fallback', async () => {
+  fixture.tmux.mockReturnValue({ ok: false, installed: false, error: 'missing tmux' });
+  const { runBootChecks, formatBootCheckReport } = await import('./bootCheck.js');
+  const report = formatBootCheckReport(runBootChecks(), false).join('');
+  expect(report).toContain('install or repair tmux'); expect(report).not.toContain('shell mode');
 });

@@ -50,7 +50,7 @@ sudo apt-get update
 sudo apt-get install -y tmux
 ```
 
-如果 `node-pty` 需要本机编译，macOS 安装 `xcode-select --install`，Ubuntu / Debian 安装 `build-essential` 和 `python3`。WSL2、不同 Linux 发行版和手机系统的具体行为请以实际环境为准。
+终端通过 tmux 3.4+ 的 control mode 通信，无需编译 Node PTY 模块。SQLite 等其他原生依赖若缺少适用的预编译产物，仍可能需要系统构建工具。WSL2、不同 Linux 发行版和手机系统的具体行为请以实际环境为准。
 
 macOS 安装、启动修复和自动更新会从当前选中的 Xcode / Command Line Tools 解析配套的 SDK、`clang` 和 `clang++`，保留显式设置的 `DEVELOPER_DIR`、`SDKROOT`、`CC`、`CXX`。多套工具共存时，可仅为本次安装选择 Xcode（无需修改全局设置）：
 
@@ -200,7 +200,7 @@ docker run -d --name veymux-guacd --network host --restart unless-stopped \
 - **状态管理**：Zustand
 - **触摸滑动**：Swiper
 - **拖拽排序**：dnd-kit
-- **后端**：Express 5 + ws + node-pty + tmux
+- **后端**：Express 5 + ws + tmux control mode
 - **样式**:Tailwind CSS
 - **图标**：Remix Icon + Nerd Fonts
 
@@ -429,7 +429,7 @@ cd veymux
 ./install-local.sh
 ```
 
-脚本会执行 `npm install` → `npm rebuild node-pty --build-from-source` → `npm run build` → `npm install -g .`。在 macOS 上会额外检查 `node-pty` 的 `spawn-helper` 是否生成成功，若失败会提示安装 Xcode Command Line Tools。
+脚本会执行 `npm install` → `npm run build` → `npm install -g .`。终端使用 tmux control mode，不再编译或加载 node-pty。
 
 若你开启了访问密码，并希望在自动化脚本里无交互访问（不关闭鉴权），可先尝试复用 cookie，再按需登录刷新：
 
@@ -603,7 +603,7 @@ tmux 模式下，关闭客户端或暂时断网不会结束终端里的程序。
 
 ### 安装成功，但创建终端失败？
 
-先检查 `node --version`、`tmux -V` 与 `veymux --status`，再查看 `~/.veymux/server.log` 或前台运行输出。常见原因是 Node.js 版本过低、tmux 不在 PATH，或 `node-pty` 原生模块未正确安装。源码环境可在安装编译工具后运行 `npm rebuild node-pty --build-from-source`。
+先检查 `node --version`、`tmux -V` 与 `veymux --status`，再查看 `~/.veymux/server.log` 或前台运行输出。常见原因是 Node.js 版本过低、tmux 不在 PATH 或 tmux 低于 3.4。普通 Shell 模式已停用，新会话统一使用 tmux。
 
 ### HTTPS 证书已信任，`.veymux.local` 仍无法打开？
 

@@ -300,7 +300,7 @@ export function LeftSidebar(
     updateState, updateActionPending = false, updateContext, updateProgress, onConfirmUpdateRestart, onRetryUpdate,
     serverHealthState,
     tmuxAvailable = true,
-    defaultSessionMode = 'shell',
+    defaultSessionMode = 'tmux',
     push,
     pinned,
     recoverableTmuxSessions = [],
@@ -824,7 +824,7 @@ export function LeftSidebar(
     window.addEventListener('veymux:open-collaboration-messages', openMessages);
     return () => window.removeEventListener('veymux:open-collaboration-messages', openMessages);
   }, [closeIfOverlay]);
-  const quickLaunchMode = defaultSessionMode === 'tmux' && !tmuxAvailable ? 'shell' as const : defaultSessionMode;
+  const quickLaunchMode = 'tmux' as const;
   const launchSession = (options: NewSessionRequestOptions, fromComposer = false) => {
     if (sessionLaunchPendingRef.current) return;
     sessionLaunchPendingRef.current = true;
@@ -922,7 +922,7 @@ export function LeftSidebar(
     composerGenerationRef.current += 1;
     if (!sessionLaunchPendingRef.current) setSessionLaunchError(null);
     setNewSessionOptions({
-      mode: defaultSessionMode === 'tmux' && !tmuxAvailable ? 'shell' : defaultSessionMode,
+      mode: 'tmux',
       cwd: activeSessionId ? sessionStates.get(activeSessionId)?.cwd ?? undefined : undefined,
       command: newSessionAgent?.command,
     });

@@ -18,9 +18,17 @@
     "docs/systemd.md",
     "packaging/systemd/veymux.service.d/10-preserve-tmux.conf",
     "LICENSE",
-    "scripts",
     "docs/integrations.md",
-    "docs/todos.md"
+    "docs/todos.md",
+    "scripts/postinstall.mjs",
+    "scripts/migrate-user-data.cjs",
+    "scripts/install-utils.cjs",
+    "scripts/ensure-sqlite.cjs",
+    "scripts/native-build-env.cjs",
+    "scripts/android-bitrate/bitrate.jar",
+    "scripts/android-bitrate/scrcpy-server-v3.3.4",
+    "scripts/android-bitrate/LICENSE",
+    "docs/tmux-control-mode.md"
   ],
   "scripts": {
     "clean": "rimraf dist",
@@ -40,7 +48,7 @@
     "trace:fsio": "node scripts/inspect-fs-io.mjs",
     "release:classify": "node scripts/classify-release.mjs",
     "test": "vitest --passWithNoTests",
-    "test:initialization": "node --test tests/nodePtyInstall.test.mjs tests/installUtils.test.mjs && node --import tsx --test tests/initialization.process.test.mjs && vitest run --maxWorkers=2 src/server/utils/bootCheck.test.ts src/server/utils/localHttpsSetup.test.ts src/server/utils/nodePtyCleanup.test.ts src/server/utils/npmUpdate.test.ts",
+    "test:initialization": "node --test tests/installUtils.test.mjs && node --import tsx --test tests/initialization.process.test.mjs && vitest run --maxWorkers=2 src/server/utils/bootCheck.test.ts src/server/utils/localHttpsSetup.test.ts src/server/utils/npmUpdate.test.ts",
     "test:initialization:real": "node --import tsx --test tests/initialization.real.test.mjs",
     "test:startup": "node --test tests/startupArtwork.test.mjs && vitest run src/lib/components/StartupScreen.test.tsx src/lib/bootRecovery.test.ts",
     "test:webgl": "vitest run --config vitest.webgl.config.ts",
@@ -107,7 +115,6 @@
     "mermaid": "^11.17.2",
     "motion": "^12.40.0",
     "multicast-dns": "^7.2.5",
-    "node-pty": "1.1.0",
     "qrcode": "^1.5.4",
     "react": "^18.2.0",
     "react-diff-view": "^3.3.3",
@@ -155,7 +162,8 @@
     "typescript": "^5.3.0",
     "vite": "^7.3.1",
     "vite-plugin-pwa": "^1.2.0",
-    "vitest": "^4.0.17"
+    "vitest": "^4.0.17",
+    "node-pty": "1.1.0"
   },
   "engines": {
     "node": ">=22.0.0"

@@ -23,26 +23,26 @@ export function buildBracketedPasteBytes(prompt: string): string {
 }
 
 /** Serialize TD prompt pairs per PTY. Success only records terminal writes. */
-export function writeBracketedPrompt(target: { write: (data: string) => void }, prompt: string, assertCurrent?: TerminalInputGuard, progress?: PromptWriteProgress, readEcho?: () => Promise<string>): Promise<void> {
+export function writeBracketedPrompt(target: { write: (data: string) => void | Promise<void> }, prompt: string, assertCurrent?: TerminalInputGuard, progress?: PromptWriteProgress, readEcho?: () => Promise<string>): Promise<void> {
   progress?.('queue_wait');
   return serializeTerminalInput(target, async () => {
     progress?.('queue_acquired');
     assertCurrent?.('queue_acquired');
     if (readEcho) {
       await probeTerminalEcho({ read: readEcho, assertCurrent,
-        write: async marker => { progress?.('probe_attempted'); target.write(buildBracketedPasteBytes(marker)); },
-        erase: async count => { assertCurrent?.('before_paste'); target.write('\x7f'.repeat(count)); },
+        write: async marker => { progress?.('probe_attempted'); await target.write(buildBracketedPasteBytes(marker)); },
+        erase: async count => { assertCurrent?.('before_paste'); await target.write('\x7f'.repeat(count)); },
       });
       progress?.('probe_completed');
     }
     assertCurrent?.('before_paste');
     progress?.('paste_attempted');
-    target.write(buildBracketedPasteBytes(prompt));
+    await target.write(buildBracketedPasteBytes(prompt));
     progress?.('paste_written');
     await waitForPromptSubmit();
     assertCurrent?.('before_submit');
     progress?.('submit_attempted');
-    target.write('\r');
+    await target.write('\r');
     progress?.('submit_written');
   });
 }

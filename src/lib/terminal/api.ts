@@ -676,7 +676,7 @@ export async function createTerminalSession(
     body: JSON.stringify({
       cols: options.cols || 80,
       rows: options.rows || 24,
-      mode: options.mode || 'shell',
+      mode: options.mode || 'tmux',
       tmuxSessionName: options.tmuxSessionName,
       cwd: options.cwd,
       termType: options.termType,

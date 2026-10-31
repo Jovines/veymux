@@ -1878,8 +1878,6 @@ function App() {
   const {
     newSessionMode,
     newSessionTmuxName,
-    userSelectedNewSessionMode,
-    setNewSessionMode,
   } = useNewSessionDefaults();
   const [newSessionShortcutSettingsOpen, setNewSessionShortcutSettingsOpen] = useState(false);
 
@@ -2227,15 +2225,7 @@ function App() {
     }
   }, [selectedToolbarPresetId, toolbarPresets]);
 
-  useEffect(() => {
-    if (!tmuxStatus.available && newSessionMode === 'tmux') {
-      setNewSessionMode('shell', { userInitiated: false });
-      return;
-    }
-    if (tmuxStatus.available && userSelectedNewSessionMode !== 'shell' && newSessionMode !== 'tmux') {
-      setNewSessionMode('tmux', { userInitiated: false });
-    }
-  }, [newSessionMode, tmuxStatus.available, userSelectedNewSessionMode, setNewSessionMode]);
+
 
   useEffect(() => {
     const info: Record<string, any> = {};
@@ -3721,34 +3711,6 @@ function App() {
                     </div>
                   </div>
 
-                  {/* Default mode for the top-tab + button */}
-                  <div className="flex items-center gap-2 rounded-xl bg-surface-2 px-2.5 py-2">
-                    <span className="text-[12px] font-medium text-foreground/90 w-14 shrink-0">{t('settings.newTab')}</span>
-                    <div className="flex flex-1 items-center gap-1 rounded-md bg-surface p-0.5">
-                      {(['shell', 'tmux'] as const).map((mode) => {
-                        const selected = newSessionMode === mode;
-                        const disabled = mode === 'tmux' && !tmuxStatus.available;
-                        return (
-                          <button
-                            key={mode}
-                            type="button"
-                            disabled={disabled}
-                            onClick={() => setNewSessionMode(mode, { userInitiated: true })}
-                            className={`flex-1 min-h-11 rounded-lg border px-2 py-2 text-xs font-medium transition ${
-                              selected
-                                ? 'border-primary bg-surface-2 text-primary'
-                                : disabled
-                                  ? 'border-transparent cursor-not-allowed text-muted-foreground/40'
-                                  : 'border-transparent text-muted-foreground hover:bg-surface-elevated'
-                            }`}
-                            title={disabled ? (tmuxStatus.reason || t('settings.installTmuxHint')) : undefined}
-                          >
-                            <span className="block">{mode === 'shell' ? t('settings.shell') : t('settings.tmux')}</span><span className="mt-1 block font-mono text-[10px] font-normal text-muted-foreground">{mode === 'shell' ? 'Shell' : 'tmux'}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
                   {/* Language switcher */}
                   <div className="flex items-center gap-2 rounded-xl bg-surface-2 px-2.5 py-2">
                     <span className="text-[12px] font-medium text-foreground/90 w-14 shrink-0">{t('settings.language')}</span>

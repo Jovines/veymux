@@ -36,7 +36,7 @@ import { ensureTeam } from '../agent/collaborationTeam.js';
 import { androidRecordings } from '../android/recording.js';
 import { assertPeerRegistrationAuthority } from '../agent/collaborationPeerTransport.js';
 import { progressRoutes } from '../notifications/progressRoutes.js';
-import { ensureNodePty } from '../utils/ensureNodePty.js';
+import { TmuxControlTerminal } from '../utils/tmuxControlTerminal.js';
 import { PtySpawnBackoff, PtySpawnDeferredError } from '../utils/ptySpawnBackoff.js';
 import { collaborationGroupRoutes } from '../agent/collaborationGroupRoutes.js';
 import { TerminalClientAttachment } from '../utils/terminalClientAttachment.js';
@@ -64,7 +64,6 @@ import { promisify } from 'util';
 import type { WebSocket } from 'ws';
 import { caffeinateManager } from '../utils/caffeinate.js';
 import { gitStatusCache, type GitStatus } from '../utils/gitStatus.js';
-import { getPtyHostManager, type PtyHostClient } from '../ptyhost/manager.js';
 import { pathValidator } from '../utils/pathValidator.js';
 import { TERMINAL, TMUX } from '../config.js';
 import { localAccessManager, localAccessInterfaceUrl } from '../utils/localAccess.js';
@@ -224,7 +223,6 @@ import {
   ensureTmuxColorCapabilities,
   resolveTmuxInnerTerm,
 } from '../utils/terminalColorEnvironment.js';
-import { buildTmuxAttachArgs, supportsTmuxClientFeatures } from '../utils/tmuxClientCapabilities.js';
 import {
   buildTmuxScreenSnapshot,
   parseTmuxPaneSnapshot,
@@ -365,26 +363,14 @@ const exitedAtBottom = new Set<string>();
 
 type TerminalMode = 'shell' | 'tmux';
 
-// PTY backend abstraction
-interface PtyProvider {
-  spawn(
-    shell: string,
-    args: string[],
-    options: {
-      name?: string;
-      cols: number;
-      rows: number;
-      cwd: string;
-      env: Record<string, string>;
-    }
-  ): PtyProcess;
-  backend: string;
-}
-
 interface PtyProcess {
+  onPaneOutput?(handler: (data: string, pane: string) => void): { dispose(): void };
+  switchSession?(target: string): Promise<void>;
+  createDisplay?(cols: number, rows: number): ReturnType<TmuxControlTerminal['createDisplay']>;
+  resizeAsync?(cols: number, rows: number): Promise<void>;
   onData(handler: (data: string) => void): { dispose: () => void };
   onExit(handler: (event: { exitCode: number; signal: number | null }) => void): { dispose: () => void };
-  write(data: string): void;
+  write(data: string): void | Promise<void>;
   resize(cols: number, rows: number): void;
   kill(): void;
   pause?(): void;
@@ -406,7 +392,7 @@ interface TerminalSession {
   lastActivity: number;
   lastOutputAt: number;
   outputActivity?: TerminalOutputActivity;
-  paneOutputObserver?: TmuxPaneOutputObserver;
+  paneOutputObserver?: Pick<TmuxPaneOutputObserver, 'dispose'>;
   tmuxClientFeatures?: boolean;
   clients: Map<string, express.Response>;
   createdAt: number;
@@ -1158,12 +1144,6 @@ void (async () => {
   // Those steps must not leave durable messages without a background scheduler.
   collaborationDeliveryWorker.start();
   await watchGlobalSessionStateFile();
-  // pty-host adoption runs after the state load (its record upserts must not
-  // be clobbered) and before pruning (surviving shell records' backends are
-  // live in the host, so they're not orphans).
-  await adoptPtyHostSessions().catch((error) => {
-    console.warn('[pty-host] adoption failed:', (error as Error).message);
-  });
   pruneOrphanSessions();
   await backfillPersistedTmuxMetadata();
   await tmuxRecoveryOperations.resumePending();
@@ -1178,18 +1158,11 @@ caffeinateManager.startNetworkMonitor();
 function pruneOrphanSessions(): void {
   let changed = false;
   const cleaned = globalSessionState.sessions.filter((s) => {
-    // A shell PTY cannot be reattached after a host reboot, but its Agent
-    // conversation can be resumed in a newly-created shell.
+    // Retired shell records remain visible; neither their saved identity nor
+    // their still-running legacy host is permission to recreate/kill a task.
     if (s.mode !== 'tmux') {
       if (s.backendSessionId != null && !terminalSessions.has(s.backendSessionId)) {
         changed = true;
-        return canRestoreDeadAgentShell(s);
-      }
-      // backendSessionId already null: only a resumable Agent record is useful.
-      if (s.backendSessionId == null) {
-        const keep = canRestoreDeadAgentShell(s);
-        if (!keep) changed = true;
-        return keep;
       }
       return true;
     }
@@ -1599,7 +1572,8 @@ function makeInventoryOpenLockKey(input: {
     return 'default-if-empty';
   }
 
-  const mode = normalizeMode(input.mode);
+  if (input.mode === 'shell') throw new HttpStatusError(409, '普通终端模式已停用，请新建 tmux 会话', 'SHELL_MODE_RETIRED');
+  const mode: TerminalMode = 'tmux';
   if (mode === 'tmux') {
     const rawTmuxName = typeof input.tmuxSessionName === 'string'
       ? input.tmuxSessionName.trim()
@@ -1917,7 +1891,7 @@ async function openInventorySession(
     requireExisting?: unknown;
   },
 ): Promise<OpenInventoryResult> {
-  const normalizedMode = normalizeMode(input.mode);
+  const normalizedMode = normalizeMode(input.mode ?? 'tmux');
   const normalizedTmuxName = normalizedMode === 'tmux'
     ? normalizeTmuxSessionName(input.tmuxSessionName)
     : null;
@@ -3358,6 +3332,10 @@ function isTmuxSessionMissingMessage(errorMessage: string): boolean {
 async function getTmuxStatus(): Promise<{ available: boolean; version: string | null; reason: string | null }> {
   try {
     const raw = await runTmux(['-V']);
+    const version = /tmux (\d+)\.(\d+)/.exec(raw);
+    if (version && (Number(version[1]) < 3 || Number(version[1]) === 3 && Number(version[2]) < 4)) {
+      return { available: false, version: raw.trim(), reason: 'tmux 3.4 or newer is required. Please upgrade tmux.' };
+    }
     return {
       available: true,
       version: raw.trim() || null,
@@ -5729,7 +5707,7 @@ async function ensureTmuxSessionExists(sessionName: string, cwd?: string): Promi
  * tmux's `set-environment` makes vars available to processes spawned in
  * that session (i.e. the inner shell). We detect the shell type from
  * the tmux session's default-command / default-shell, then inject the
- * same env vars as injectShellIntegration does for direct shell mode.
+ * shell environment used by pane programs.
  */
 async function injectTmuxShellIntegration(sessionName: string): Promise<void> {
   // Determine the shell used inside tmux. tmux's default-shell is usually
@@ -5980,48 +5958,6 @@ async function resolveWorkingDirectory(req: express.Request, inputCwd?: string):
   return requestedCwd;
 }
 
-function isExecutable(filePath: string): boolean {
-  try {
-    fs.accessSync(filePath, fs.constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function resolveShellCandidates(): string[] {
-  const candidates: string[] = [];
-  const configuredShell = process.env.SHELL;
-  if (configuredShell && isExecutable(configuredShell)) {
-    candidates.push(configuredShell);
-  }
-
-  const fallbackShells = [
-    '/bin/bash',
-    '/usr/bin/bash',
-    '/bin/zsh',
-    '/usr/bin/zsh',
-    '/bin/sh',
-    '/usr/bin/sh',
-  ];
-
-  for (const candidate of fallbackShells) {
-    if (isExecutable(candidate) && !candidates.includes(candidate)) {
-      candidates.push(candidate);
-    }
-  }
-
-  if (candidates.length === 0) {
-    throw new Error('No usable shell found. Set SHELL to an installed shell such as /bin/bash or /bin/sh.');
-  }
-
-  return candidates;
-}
-
-function shouldRetryShellSpawn(error: unknown): boolean {
-  const errorMessage = error instanceof Error ? error.message : String(error);
-  return /posix_spawnp failed|ENOENT|EACCES/i.test(errorMessage);
-}
 
 function writeSse(res: express.Response, payload: unknown): boolean {
   return writeResponseChunk(res, `data: ${JSON.stringify(payload)}\n\n`);
@@ -6202,7 +6138,7 @@ function applyPtyResize(
   rows: number,
   source: string,
   originClientId?: string,
-): boolean {
+): boolean | Promise<boolean> {
   if (!Number.isFinite(cols) || !Number.isFinite(rows) || cols <= 0 || rows <= 0) {
     return false;
   }
@@ -6210,6 +6146,14 @@ function applyPtyResize(
   const cleanRows = Math.floor(rows);
   const changed = session.cols !== cleanCols || session.rows !== cleanRows;
   if (!changed) return true;
+  if (session.ptyProcess.resizeAsync) {
+    return session.ptyProcess.resizeAsync(cleanCols, cleanRows).then(() => {
+      session.cols = cleanCols; session.rows = cleanRows;
+      session.autoTitleTerminal.resize(cleanCols, cleanRows); session.lastActivity = Date.now();
+      broadcastJsonWs(sessionId, { type: 'pty-size', cols: cleanCols, rows: cleanRows, source }, originClientId);
+      return true;
+    }).catch(() => false);
+  }
   try {
     session.ptyProcess.resize(cleanCols, cleanRows);
   } catch (error) {
@@ -6510,8 +6454,21 @@ function startTmuxPaneOutputActivity(sessionId: string, session: TerminalSession
   session.paneOutputObserver = undefined;
   session.outputActivity?.dispose(true);
   session.outputActivity = undefined;
+  if (session.ptyProcess.onPaneOutput) {
+    session.paneOutputObserver = session.ptyProcess.onPaneOutput((data, pane) => {
+      if (terminalSessions.get(sessionId) !== session) return;
+      if (data) recordSessionOutputActivity(sessionId, session);
+      const progress = terminalProgramStatus(session).feed(data, `pane${pane.slice(1)}`);
+      if (progress.changed) {
+        session.tuiProgress = progress.progress;
+        broadcastEvent(sessionId, { type: 'tui-progress', tuiProgress: session.tuiProgress });
+      }
+      if (progress.endedApps.length) scheduleNativeStatusRecovery(sessionId, session, progress.endedApps);
+    });
+    return;
+  }
   if (session.mode === 'tmux' && session.tmuxSessionName && session.tmuxClientFeatures === true) {
-    session.paneOutputObserver = new TmuxPaneOutputObserver(
+    const observer = new TmuxPaneOutputObserver(
       getTmuxBinary(), `=${session.tmuxSessionName}`,
       () => recordSessionOutputActivity(sessionId, session),
       () => {
@@ -6540,13 +6497,14 @@ function startTmuxPaneOutputActivity(sessionId: string, session: TerminalSession
         if (progress.endedApps.length) scheduleNativeStatusRecovery(sessionId, session, progress.endedApps);
       },
     );
-    session.paneOutputObserver.start();
+    session.paneOutputObserver = observer;
+    observer.start();
   }
 }
 
 function setupPtyHandlers(sessionId: string, session: TerminalSession): void {
   if (session.mode === 'tmux' && !session.paneOutputObserver) startTmuxPaneOutputActivity(sessionId, session);
-  const versionReplies = session.mode === 'tmux'
+  const versionReplies = session.mode === 'tmux' && session.ptyBackend !== 'tmux-control'
     ? new TerminalVersionReplies(data => session.ptyProcess.write(data)) : null;
   session.dataDisposable = session.ptyProcess.onData((data: string) => {
     versionReplies?.observe(data);
@@ -6585,34 +6543,6 @@ function setupPtyHandlers(sessionId: string, session: TerminalSession): void {
 }
 
 
-/**
- * Wrap node-pty spawn errors with actionable messages for common failure modes.
- */
-function wrapPtySpawnError(error: unknown): Error {
-  if (!(error instanceof Error)) return new Error(String(error));
-  const msg = error.message || '';
-  if (/EACCES|spawn.*helper|Permission denied/i.test(msg)) {
-    return new Error(
-      `终端启动失败：node-pty spawn-helper 可能没有执行权限。\n` +
-      `请运行: chmod +x node_modules/node-pty/prebuilds/*/spawn-helper\n` +
-      `原始错误: ${msg}`,
-    );
-  }
-  return error;
-}
-
-/**
- * Shell-mode persistence via the pty-host daemon: shells live in a detached
- * host process and survive server restarts. Set VEYMUX_PTY_HOST=off to
- * fall back to in-process PTYs (Windows always uses the in-process path).
- */
-function ptyHostShellModeEnabled(): boolean {
-  // The host daemon always uses node-pty; under a Bun runtime that's the
-  // backend with known issues, so keep the in-process path there.
-  const isBun = typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined';
-  return process.platform !== 'win32' && !isBun && process.env.VEYMUX_PTY_HOST !== 'off';
-}
-
 interface SpawnTerminalInput {
   cwd?: string;
   cols?: number;
@@ -6645,12 +6575,13 @@ async function spawnTerminalSessionUnlocked(req: express.Request, input: SpawnTe
   let rows = input.rows || 24;
   const sessionId = Math.random().toString(36).substring(2, 15) +
                     Math.random().toString(36).substring(2, 15);
-  const mode = normalizeMode(input.mode);
+  if (input.mode === 'shell') throw new HttpStatusError(409, '普通终端模式已停用，请新建 tmux 会话', 'SHELL_MODE_RETIRED');
+  const mode: TerminalMode = 'tmux';
   if (mode === 'tmux') {
     const tmuxStatus = await getTmuxStatus();
     if (!tmuxStatus.available) {
       if (input.attachExistingOnly) throw new Error('TMUX_UNAVAILABLE');
-      throw new HttpStatusError(503, 'tmux 暂不可用，请恢复后重试，或选择 Shell 新建会话', 'TMUX_UNAVAILABLE');
+      throw new HttpStatusError(503, 'tmux 暂不可用，请安装或修复后重试', 'TMUX_UNAVAILABLE');
     }
   }
   const tmuxSessionName = mode === 'tmux' ? normalizeTmuxSessionName(input.tmuxSessionName) : null;
@@ -6662,108 +6593,13 @@ async function spawnTerminalSessionUnlocked(req: express.Request, input: SpawnTe
     ({ cols, rows } = await readTmuxObserverSize(runTmux, input.tmuxAttachTarget ?? `=${tmuxSessionName}`));
   }
 
-  const command = mode === 'tmux'
-    ? getTmuxBinary()
-    : (process.platform === 'win32' ? 'powershell.exe' : resolveShellCandidates()[0]);
-  const supportsFeatures = mode === 'tmux' && await supportsTmuxClientFeatures(command);
-  const args = mode === 'tmux' && tmuxSessionName
-    ? [...buildTmuxAttachArgs(input.tmuxAttachTarget ?? tmuxSessionName, supportsFeatures),
-      ...(input.attachExistingOnly && supportsFeatures ? ['-f', 'ignore-size'] : [])]
-    : (process.platform === 'win32' ? buildPowerShellCwdHookArgs() : []);
-
-  const envPath = buildAugmentedPath();
-  const resolvedEnv: Record<string, string | undefined> = buildInteractiveColorEnvironment({
-    ...process.env,
-    PATH: envPath,
-  });
-  // The server itself may run under tmux; spawned shells are NOT tmux panes.
-  // Inheriting TMUX/TMUX_PANE makes tmux-aware programs (incl. our own
-  // agent-hook emitter's passthrough decision) misdetect their context.
-  delete resolvedEnv.TMUX;
-  delete resolvedEnv.TMUX_PANE;
-
-  const pty = await getPtyProvider();
-  const termValue = resolveTerminalTermType(input.termType);
-  const baseEnv: Record<string, string> = {
-    ...resolvedEnv,
-    TERM: termValue,
-    COLORTERM: 'truecolor',
-    // Gates the agent-hook emitter: hooks installed globally stay silent
-    // unless the agent runs inside a veymux-spawned shell.
-    VEYMUX: '1',
-    // Lets `veymux collab` address this exact Veymux conversation without the
-    // user or Agent having to copy a session id.
-    VEYMUX_BACKEND_SESSION_ID: sessionId,
-  };
-
-  let ptyProcess: PtyProcess | null = null;
-
-  if (mode === 'shell' && process.platform !== 'win32') {
-    const shellCandidates = resolveShellCandidates();
-    let lastError: unknown = null;
-
-    for (const shellCandidate of shellCandidates) {
-      try {
-        const env = await injectShellIntegration(shellCandidate, baseEnv);
-        if (ptyHostShellModeEnabled()) {
-          // The PTY lives in the detached pty-host daemon: this session
-          // survives server restarts and is re-adopted on launch.
-          ptyProcess = await getPtyHostManager().spawnChannel(sessionId, {
-            shell: shellCandidate,
-            args: [],
-            cwd,
-            cols,
-            rows,
-            env,
-            termName: termValue,
-          });
-        } else {
-          ptyProcess = pty.spawn(shellCandidate, [], {
-            name: termValue,
-            cols,
-            rows,
-            cwd,
-            env,
-          });
-        }
-        break;
-      } catch (error) {
-        lastError = error;
-        if (!shouldRetryShellSpawn(error)) {
-          throw error;
-        }
-      }
-    }
-
-    if (!ptyProcess) {
-      throw wrapPtySpawnError(lastError ?? new Error("Failed to start shell"));
-    }
-  } else {
-    try {
-      ptyProcess = pty.spawn(command, args, {
-        name: termValue,
-        cols,
-        rows,
-        cwd,
-        env: baseEnv,
-        // Windows: 用 node-pty 自带的新版 conpty.dll（Windows Terminal 同源），
-        // 系统内置 conhost 的 ConPTY 差分在「输出中 resize/宽字符」场景下会与
-        // 终端真实状态分叉，表现为滚动 TUI（如 claude code）时行首 CJK 残影。
-        ...(process.platform === 'win32' ? { useConptyDll: true } : {}),
-      });
-    } catch (error) {
-      throw wrapPtySpawnError(error);
-    }
-  }
-
-  if (!ptyProcess) {
-    throw new Error("终端启动失败：PTY 进程创建返回空值，请检查 node-pty 安装");
-  }
-  if (mode === 'tmux') tmuxClientReaper.trackPty(ptyProcess);
+  const ptyProcess = tmuxClientReaper.trackPty(await TmuxControlTerminal.create(
+    getTmuxBinary(), input.tmuxAttachTarget ?? `=${tmuxSessionName}`));
+  const supportsFeatures = true;
 
   const session: TerminalSession = {
     ptyProcess,
-    ptyBackend: mode === 'shell' && ptyHostShellModeEnabled() ? 'pty-host' : pty.backend,
+    ptyBackend: 'tmux-control',
     cwd,
     mode,
     tmuxSessionName,
@@ -6808,6 +6644,14 @@ async function spawnTerminalSessionUnlocked(req: express.Request, input: SpawnTe
   };
 
   terminalSessions.set(sessionId, session);
+  ptyProcess.onSessionChanged(name => {
+    if (terminalSessions.get(sessionId) !== session || session.tmuxSessionName === name) return;
+    session.tmuxSessionName = name;
+    startTmuxPaneOutputActivity(sessionId, session);
+    if (updateGlobalBindingForBackendSession(sessionId, { mode: 'tmux', tmuxSessionName: name, lastActivity: Date.now() })) {
+      persistAndBroadcastGlobalState();
+    }
+  });
   // First git snapshot for the pane's spawn cwd (throttle-free).
   refreshGitStatus(sessionId, session, { minIntervalMs: 0 });
   setupPtyHandlers(sessionId, session);
@@ -6815,101 +6659,7 @@ async function spawnTerminalSessionUnlocked(req: express.Request, input: SpawnTe
   return { sessionId, session, cols, rows };
 }
 
-// ── pty-host adoption (shell-mode persistence across server restarts) ──
 
-/**
- * Adopt every shell session that survived in the pty-host daemon. Rebuilds
- * the TerminalSession around a PtyHostClient, feeds the host's replay ring
- * through the output pipeline (history + OSC/agent state, no broadcast), and
- * re-links — or creates — the persisted client record so the session shows
- * up as a tab again.
- */
-async function adoptPtyHostSessions(): Promise<void> {
-  if (!ptyHostShellModeEnabled()) return;
-  const adopted = await getPtyHostManager().adoptChannels();
-  if (adopted.length === 0) return;
-
-  let createdRecords = 0;
-  for (const { meta, client } of adopted) {
-    if (terminalSessions.has(meta.id)) continue;
-
-    const session: TerminalSession = {
-      ptyProcess: client,
-      ptyBackend: 'pty-host',
-      cwd: meta.cwd,
-      mode: 'shell',
-      tmuxSessionName: null,
-      cols: meta.cols,
-      rows: meta.rows,
-      lastActivity: Date.now(),
-      lastOutputAt: 0,
-      clients: new Map(),
-      createdAt: meta.startedAt,
-      hasWrittenData: true,
-      activeProgram: null,
-      agent: null,
-      agentSession: null,
-      agentResumeRecovered: false,
-      autoTitleContext: '',
-      autoTitleTerminal: new RenderedTerminalContext(meta.cols, meta.rows),
-      autoTitlePromptPayloads: [],
-      autoTitleLongRunningTimer: null,
-      autoTitleGeneratedMidTurn: false,
-      autoTitleObservedPrompt: false,
-      autoTitleTurnActive: false,
-      lastAgentReviewed: null,
-      agentLeftAt: null,
-      gitStatus: null,
-      gitStatusKey: null,
-      gitAgentActivitySeen: 0,
-      oscSniffBuf: '',
-      lastOscCwd: null,
-      lastOscTitle: null,
-      lastPromptState: null,
-      tuiProgress: null,
-      focusTrackingRequested: false,
-      focusModeSniffBuf: '',
-      focusAggregation: {
-        focusedClients: new Map(),
-        effectiveFocused: false,
-      },
-      flowPausedClients: new Set(),
-      flowPausedClientTimers: new Map(),
-      ptyPausedForFlowControl: false,
-    };
-    terminalSessions.set(meta.id, session);
-
-    // The host's replay ring rebuilds this server's history + sniffed state
-    // (cwd / prompt-state / agent sessions) without re-broadcasting.
-    (client as PtyHostClient).onReplay((data: string) => {
-      processSessionOutput(meta.id, session, data, { broadcast: false });
-    });
-    setupPtyHandlers(meta.id, session);
-    refreshGitStatus(meta.id, session, { minIntervalMs: 0 });
-
-    // Re-link or create the persisted record so the session appears as a tab.
-    const existing = globalSessionState.sessions.find((s) => s.backendSessionId === meta.id);
-    if (!existing) {
-      const now = Date.now();
-      upsertGlobalSessionRecord({
-        sessionId: generateFrontendSessionId(),
-        name: `terminal-${now.toString(36)}`,
-        backendSessionId: meta.id,
-        mode: 'shell',
-        tmuxSessionName: null,
-        createdAt: meta.startedAt,
-        lastActivity: now,
-        cwd: meta.cwd,
-      });
-      createdRecords++;
-    }
-  }
-
-  console.log(`[pty-host] adopted ${adopted.length} surviving shell session(s)${createdRecords > 0 ? `, created ${createdRecords} record(s)` : ''}`);
-  if (createdRecords > 0) {
-    persistAndBroadcastGlobalState();
-  }
-}
 
 
 function detectShellType(shellPath: string): 'bash' | 'zsh' | 'fish' | 'other' {
@@ -6953,154 +6703,11 @@ async function resolveShellIntegrationDir(): Promise<string | null> {
   return null;
 }
 
-/**
- * Inject veymux shell integration via environment variables.
- *
- * This replaces the old injectShellTitleHooks with full shell
- * integration that emits OSC 133 (prompt marks), OSC 2 (title), and OSC 7 (cwd).
- *
- * Works for both shell mode (env passed to PTY spawn) and tmux mode
- * (env passed to `tmux set-environment`).
- */
-async function injectShellIntegration(shellPath: string, baseEnv: Record<string, string>): Promise<Record<string, string>> {
-  const shellType = detectShellType(shellPath);
-  const home = (process.env.HOME || '/root').replace(/\/+$/, '') || '/';
-  const integrationDir = await resolveShellIntegrationDir();
-  const env = { ...baseEnv };
-
-  if (!integrationDir) {
-    // Fallback: no integration scripts found, use minimal title hooks
-    if (shellType === 'bash') {
-      env.PROMPT_COMMAND = 'printf "\\033]0;%s@%s:%s\\007" "${USER}" "${HOSTNAME%%.*}" "${PWD}"';
-    }
-    return env;
-  }
-
-  if (shellType === 'zsh') {
-    // Create a temporary ZDOTDIR that sources user's zshenv/zshrc then
-    // sources our integration script. This preserves the user shell configuration.
-    const zdotdir = '/tmp/veymux-zsh-' + String(process.pid);
-    try {
-      await fs.promises.mkdir(zdotdir, { recursive: true });
-      await fs.promises.writeFile(zdotdir + '/.zshenv',
-        '[[ -f "' + home + '/.zshenv" ]] && source "' + home + '/.zshenv"\n');
-      await fs.promises.writeFile(zdotdir + '/.zshrc',
-        'ZDOTDIR=\n' +
-        '[[ -f "' + home + '/.zshrc" ]] && source "' + home + '/.zshrc"\n' +
-        'source "' + integrationDir + '/veymux.zsh"\n');
-      env.ZDOTDIR = zdotdir;
-    } catch {
-      // Fallback: no ZDOTDIR, integration won't load
-    }
-  } else if (shellType === 'bash') {
-    // For bash, we use BASH_ENV to source our script. BASH_ENV is sourced
-    // for non-interactive bash, but since our script checks $- for interactive,
-    // it's safe. For interactive shells, bash sources .bashrc which we can't
-    // easily prepend to. Instead, use PROMPT_COMMAND as a bootstrap.
-    const scriptPath = path.join(integrationDir, 'veymux.bash');
-    // Use ENV alias trick: set BASH_ENV for non-interactive, and for interactive
-    // bash, we prepend a source command via PROMPT_COMMAND bootstrap.
-    // The script itself checks $- and returns early for non-interactive.
-    env.BASH_ENV = scriptPath;
-    // Bootstrap: source our integration on first prompt if not already loaded.
-    // This is a one-shot that self-removes from PROMPT_COMMAND.
-    if (!env.PROMPT_COMMAND || !env.PROMPT_COMMAND.includes('__veymux_hook')) {
-      const existing = env.PROMPT_COMMAND || '';
-      env.PROMPT_COMMAND = 'source "' + scriptPath + '" 2>/dev/null' + (existing ? '; ' + existing : '');
-    }
-  } else if (shellType === 'fish') {
-    // Fish uses vendor_conf.d for automatic sourcing. We can't easily inject
-    // a vendor dir, so we use fish's --init-command equivalent: set
-    // __fish_config_dir to point to a dir that includes our script.
-    // Simpler: just set an env var that the user's fish config can source,
-    // or use fish's XDG_DATA_DIRS to include our vendor conf.
-    const scriptPath = path.join(integrationDir, 'veymux.fish');
-    // Fish doesn't have a clean env-based injection. We set a variable
-    // that the startup can use, but for now, rely on the user's fish
-    // config or fish's native title support. The OSC 133 marks won't
-    // be emitted without explicit sourcing.
-    // TODO: For fish, we could create a temporary XDG_CONFIG_HOME/fish/conf.d/
-    // But that's risky. Leave fish to use its native fish_title for now.
-    env.VEYMUX_FISH_INTEGRATION = scriptPath;
-  }
-
-  return env;
-}
-
-function buildPowerShellCwdHookArgs(): string[] {
-  const script = `
-$script:__VeymuxOriginalPrompt = if (Test-Path Function:\\prompt) {
-  (Get-Command prompt -CommandType Function).ScriptBlock
-} else {
-  { "PS $($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) " }
-}
-function global:prompt {
-  try {
-    $location = Get-Location
-    $path = if ($location.Provider.Name -eq 'FileSystem') { $location.ProviderPath } else { $location.Path }
-    [Console]::Write("$([char]27)]0;$path$([char]7)")
-  } catch {}
-  & $script:__VeymuxOriginalPrompt
-}
-`.trim();
-
-  return ['-NoLogo', '-NoExit', '-ExecutionPolicy', 'Bypass', '-Command', script];
-}
-
 function buildAugmentedPath(): string {
   const pathEnv = process.env.PATH || '';
   const extraPaths = ['/usr/local/bin', '/usr/bin', '/bin'];
   const uniquePaths = new Set([...extraPaths, ...pathEnv.split(':').filter(Boolean)]);
   return Array.from(uniquePaths).join(':');
-}
-
-let ptyProviderPromise: Promise<PtyProvider> | null = null;
-
-/**
- * Resolve the requested termType to the TERM value used by PTY processes.
- * Veymux now exposes only the xterm.js terminal engine, so every path uses
- * the portable xterm-256color terminfo. Older clients may still send a stale
- * value; keep accepting the field but do not pass custom TERM names through.
- */
-function resolveTerminalTermType(_requested: string | undefined): string {
-  return 'xterm-256color';
-}
-
-async function getPtyProvider(): Promise<PtyProvider> {
-  if (ptyProviderPromise) {
-    return ptyProviderPromise;
-  }
-
-  ptyProviderPromise = (async () => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const bunRuntime = (globalThis as any).Bun;
-
-    if (bunRuntime) {
-      try {
-        const bunPty = await import('bun-pty');
-        console.log('Using bun-pty for terminal sessions');
-        return { spawn: bunPty.spawn, backend: 'bun-pty' } as PtyProvider;
-      } catch (error) {
-        console.warn('bun-pty unavailable, falling back to node-pty');
-      }
-    }
-
-    try {
-      ensureNodePty();
-      const nodePty = await import('node-pty');
-      console.log('Using node-pty for terminal sessions');
-      return { spawn: nodePty.spawn, backend: 'node-pty' } as PtyProvider;
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      console.error('Failed to load node-pty:', errorMessage);
-      if (bunRuntime) {
-        throw new Error('No PTY backend available. Install bun-pty or node-pty.');
-      }
-      throw new Error('node-pty is not available. Run: npm rebuild node-pty (or install Bun for bun-pty)');
-    }
-  })();
-
-  return ptyProviderPromise;
 }
 
 setInterval(() => {
@@ -9559,7 +9166,7 @@ router.delete('/program-detection', async (_req, res) => {
 router.post('/create', async (req, res) => {
   try {
     const { cwd: inputCwd, cols, rows, mode, tmuxSessionName, termType } = req.body;
-    const normalizedMode = normalizeMode(mode);
+    const normalizedMode = normalizeMode(mode ?? 'tmux');
     const normalizedTmuxName = normalizedMode === 'tmux' ? normalizeTmuxSessionName(tmuxSessionName) : null;
 
     // Deduplicate: if a TerminalSession for this tmux session already exists,
@@ -9884,8 +9491,8 @@ router.post('/:sessionId/input-check', async (req, res) => {
       checked = session.mode === 'tmux' && inspected?.pane
         ? await probeTmuxReadiness({ pane: inspected.pane, run: runTmux, stdin: runTmuxStdin, assertCurrent: guard, shouldStart, beforePaste: startDiagnostic })
         : await probeTerminalReadiness({ read: () => session.autoTitleTerminal.inputFrame(), assertCurrent: guard, shouldStart,
-          paste: async text => { guard(); startDiagnostic(); session.ptyProcess.write(buildBracketedPasteBytes(text)); },
-          erase: async count => { guard(); session.ptyProcess.write('\x7f'.repeat(count)); } });
+          paste: async text => { guard(); startDiagnostic(); await session.ptyProcess.write(buildBracketedPasteBytes(text)); },
+          erase: async count => { guard(); await session.ptyProcess.write('\x7f'.repeat(count)); } });
       return checked;
     } catch { return checked; }
     finally {
@@ -9916,7 +9523,7 @@ router.post('/:sessionId/input', express.text({ type: '*/*' }), async (req, res)
       if (terminalSessions.get(sessionId) !== session) throw new Error('TERMINAL_INPUT_TARGET_CHANGED');
       for (const part of parts) {
         const input = mouseInputFor(session).filter(session.mode === 'tmux' ? filterTerminalVersionReplies(part) : part);
-        if (input) session.ptyProcess.write(input);
+        if (input) await session.ptyProcess.write(input);
       }
     });
     session.lastActivity = Date.now();
@@ -10045,10 +9652,13 @@ router.post('/:sessionId/resize', async (req, res) => {
 
 async function switchTmuxBackendSession(sessionId: string, session: TerminalSession, target: string): Promise<TmuxLayout> {
   if (!target) throw new Error('tmuxSessionName is required');
-  const clientTty = await resolveTmuxClientTty(session.tmuxSessionName!, getPtyProcessPid(session.ptyProcess));
-  if (!clientTty) throw new Error('No tmux client available for current session');
   await prepareManagedTmuxSession(target, session.cwd);
-  await runTmux(['switch-client', '-c', clientTty, '-t', target]);
+  if (session.ptyProcess.switchSession) await session.ptyProcess.switchSession(`=${target}`);
+  else {
+    const clientTty = await resolveTmuxClientTty(session.tmuxSessionName!, getPtyProcessPid(session.ptyProcess));
+    if (!clientTty) throw new Error('No tmux client available for current session');
+    await runTmux(['switch-client', '-c', clientTty, '-t', target]);
+  }
   session.tmuxSessionName = target;
   session.lastOutputAt = 0;
   startTmuxPaneOutputActivity(sessionId, session);
@@ -10058,7 +9668,9 @@ async function switchTmuxBackendSession(sessionId: string, session: TerminalSess
   })) persistAndBroadcastGlobalState();
   // Each display must attach to the newly selected task and initialize its
   // own parser stream; the metadata client's bytes are never a replacement.
-  await Promise.all([...wsClients.get(sessionId)?.values() ?? []].map(ws => independentTmuxReplays.get(ws)?.()));
+  if (!session.ptyProcess.switchSession) {
+    await Promise.all([...wsClients.get(sessionId)?.values() ?? []].map(ws => independentTmuxReplays.get(ws)?.()));
+  }
   const layout = await getTmuxLayout(target);
   broadcastEvent(sessionId, { type: 'tmux-layout', layout });
   return layout;
@@ -10399,7 +10011,7 @@ export function handleTerminalWebSocket(
   let replayRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let tmuxSizeOwnershipSupported = false;
   let initialScreen: TmuxInitialScreen | null = null;
-  const ownTmux = session.mode === 'tmux' && options.independentTmux === true;
+  const ownTmux = session.mode === 'tmux';
   const displayGeometry = ownTmux ? new TmuxDisplayGeometry(session, runTmux, session.tmuxSessionName!, () => {
     const pids = new Set<number>();
     for (const client of wsClients.get(sessionId)?.values() ?? []) {
@@ -10412,18 +10024,11 @@ export function handleTerminalWebSocket(
   const attachment = ownTmux ? new TerminalClientAttachment(
     async (cols, rows) => {
       attachmentSpawnBackoff.check();
-      const provider = await getPtyProvider();
-      const tmuxBinary = getTmuxBinary();
-      const supportsFeatures = await supportsTmuxClientFeatures(tmuxBinary);
-      tmuxSizeOwnershipSupported = supportsFeatures;
-      await displayGeometry!.prepareAttach({ cols, rows }, supportsFeatures);
-      const env = buildInteractiveColorEnvironment({ ...process.env, PATH: buildAugmentedPath() });
-      delete env.TMUX;
-      delete env.TMUX_PANE;
-      return tmuxClientReaper.trackPty(attachmentSpawnBackoff.spawn(() => provider.spawn(tmuxBinary, buildTmuxAttachArgs(session.tmuxSessionName!, supportsFeatures), {
-        name: 'xterm-256color', cols, rows, cwd: session.cwd || os.homedir(),
-        env: { ...env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
-      })));
+      const transport = session.ptyProcess;
+      if (!transport.createDisplay) throw new Error('TMUX_CONTROL_UNAVAILABLE');
+      tmuxSizeOwnershipSupported = true;
+      await displayGeometry!.prepareAttach({ cols, rows }, true);
+      return enqueueTmuxIo(session, () => transport.createDisplay!(cols, rows));
     },
     (data) => {
       if (ws.readyState !== ws.OPEN) return;
@@ -10632,12 +10237,12 @@ export function handleTerminalWebSocket(
     if (ws.readyState !== ws.OPEN) return;
     if (terminalSessions.get(sessionId) !== session) throw new Error('TERMINAL_INPUT_TARGET_CHANGED');
     session.lastActivity = Date.now();
-    if (attachment) attachment.write(data);
+    if (attachment) await attachment.write(data);
     else if (session.mode === 'tmux') return enqueueTmuxIo(session, async () => {
       const input = mouseInputFor(session).filter(filterTerminalVersionReplies(data));
-      if (input) session.ptyProcess.write(input);
+      if (input) await session.ptyProcess.write(input);
     });
-    else { const input = mouseInputFor(session).filter(data); if (input) session.ptyProcess.write(input); }
+    else { const input = mouseInputFor(session).filter(data); if (input) await session.ptyProcess.write(input); }
   }), error => {
     if (ws.readyState !== ws.OPEN) return;
     ws.send(JSON.stringify({ type: 'error', error: error.message }));

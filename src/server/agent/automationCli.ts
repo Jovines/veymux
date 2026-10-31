@@ -6,7 +6,7 @@ export const AUTOMATION_HELP = `veymux automation — manage scheduled tasks on 
   list
   create --name <name> (--every <minutes> | --at HH:MM [--weekdays 0,1,...,6])
     (--self | --session <full-session-id> | --command <launch-command>)
-    [--prompt <text> | --file <path> | --stdin] [--cwd <path>] [--mode shell|tmux] [--disabled]
+    [--prompt <text> | --file <path> | --stdin] [--cwd <path>] [--mode tmux] [--disabled]
   show|run|pause|resume|delete <automation-id>
   --json (default) | --text
 --self resolves this Veymux session, including surviving tmux panes after restart.
@@ -71,7 +71,7 @@ export function parseAutomationCommand(argv: string[]): AutomationCommand {
       command.schedule = { kind: 'daily', time: String(options.at), weekdays: options.weekdays ? [...new Set(String(options.weekdays).split(',').map(Number))] : [0, 1, 2, 3, 4, 5, 6] };
     }
     if (options.self && options.session) throw new Error('Choose --self or --session');
-    if (options.mode && options.mode !== 'shell' && options.mode !== 'tmux') throw new Error('--mode must be shell or tmux');
+    if (options.mode && options.mode !== 'tmux') throw new Error('--mode must be tmux; Shell mode has been retired');
     if (options.mode && (options.self || options.session)) throw new Error('--mode applies only to new sessions');
     if (!options.self && !options.session && !options.command) throw new Error('New sessions require --command; use --self or --session for an existing Agent');
     const prompts = ['prompt', 'file', 'stdin'].filter(key => options[key]);

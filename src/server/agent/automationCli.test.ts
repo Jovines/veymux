@@ -11,6 +11,7 @@ describe('automation CLI', () => {
     ['create', '--name', 'test', '--every', '5', '--self', '--session', 'a', '--prompt', 'test'],
     ['create', '--name', 'test', '--every', '5', '--self', '--prompt', 'test', '--stdin'],
     ['create', '--name', 'test', '--every', '5', '--command', 'test', '--mode', 'invalid'],
+    ['create', '--name', 'test', '--every', '5', '--command', 'test', '--mode', 'shell'],
     ['create', '--name', 'test', '--every', '5', '--self', '--prompt', 'test', '--mode', 'tmux'],
     ['delete'], ['list', '--disabled'], ['pause', 'id', 'extra'],
   ])('rejects invalid arguments %j', (...args) => {
@@ -41,7 +42,7 @@ describe('automation CLI', () => {
     expect(await executeAutomationCommand(parseAutomationCommand(['create', '--name', 'test', '--every', '5', '--self', '--prompt', 'test']), io)).toBe(1);
     expect(io.request).not.toHaveBeenCalled();
   });
-  it.each(['shell', 'tmux'])('saves an explicit %s backend for background runs', async mode => {
+  it.each(['tmux'])('saves an explicit %s backend for background runs', async mode => {
     const io = makeIO();
     await executeAutomationCommand(parseAutomationCommand(['create', '--name', 'review', '--every', '30', '--command', 'codex', '--mode', mode]), io);
     expect(io.request).toHaveBeenCalledWith('POST', expect.any(String), expect.objectContaining({ mode, targetSessionId: null }));

@@ -5,7 +5,7 @@ import os from 'node:os';
 import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createRequire } from 'node:module';
+import { TmuxControlTerminal } from '../utils/tmuxControlTerminal.js';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
@@ -43,24 +43,17 @@ it('retains the window throughout refresh and presents the measured grid without
   const exec = promisify(execFile);
   const socketName = `veymux-initial-size-${randomUUID()}`;
   const runTmux = async (args: string[]) => (await exec('tmux', ['-L', socketName, ...args])).stdout;
-  const pty = createRequire(import.meta.url)('node-pty') as typeof import('node-pty');
-  const processes: import('node-pty').IPty[] = [];
+  const processes: TmuxControlTerminal[] = [];
   const sockets: Socket[] = [];
   const terminal = new Terminal({ cols: 120, rows: 40, allowProposedApi: true });
-  const spawn = (cols: number, rows: number, args = buildTmuxAttachArgs('task', true)) => {
-    const display = pty.spawn('tmux', ['-L', socketName, ...args], {
-      cols, rows, name: 'xterm-256color', env: { ...process.env, TMUX: '' },
-    });
-    processes.push(display);
-    return display;
-  };
   try {
     await runTmux(['-f', '/dev/null', 'new-session', '-d', '-s', 'task', '-x', '60', '-y', '20',
       `sh -c 'i=0; while [ "$i" -lt 1500 ]; do printf "OLDER_%s\\n" "$i"; i=$((i + 1)); done; printf "\\033[H\\033[2JSESSION_CONTENT"; exec sleep 30'`]);
     await vi.waitFor(async () => expect(await runTmux(['capture-pane', '-p', '-t', 'task'])).toContain('SESSION_CONTENT'));
     await runTmux(['set-option', '-t', 'task', 'status', 'off']);
     await runTmux(['set-window-option', '-t', 'task', 'window-size', 'latest']);
-    const metadata = spawn(60, 20, ['-u', '-T', 'RGB,sync', 'attach-session', '-t', 'task']);
+    const metadata = await TmuxControlTerminal.create('tmux', '=task', ['-L', socketName]);
+    processes.push(metadata);
     metadata.onData(() => {});
     await vi.waitFor(async () => expect((await runTmux(['list-clients', '-t', 'task', '-F', '#{client_pid}']))
       .trim().split('\n')).toHaveLength(1));
@@ -69,8 +62,8 @@ it('retains the window throughout refresh and presents the measured grid without
     const session = { mode: 'tmux', tmuxSessionName: 'task', ptyProcess: metadata, cols: 60, rows: 20, cwd: os.tmpdir() };
     const redraw = vi.fn(redrawTmuxClient);
     const claimSize = vi.fn(claimTmuxSize);
-    const provider = { spawn: (_binary: string, args: string[], options: { cols: number; rows: number }) => spawn(options.cols, options.rows, args) };
-    const getProvider = vi.fn(async () => provider);
+    const openDisplay = metadata.createDisplay.bind(metadata);
+    const getDisplay = vi.spyOn(metadata, 'createDisplay');
     let io = Promise.resolve<unknown>(undefined);
     const context = vm.createContext({
       Date, Buffer, performance, setTimeout, clearTimeout, console, process, os, shuttingDown: false,
@@ -80,7 +73,7 @@ it('retains the window throughout refresh and presents the measured grid without
       terminalSessions: new Map([['backend', session]]), wsClients, tmuxAttachments, globalSessionState: { sessions: [] },
       outputDeliveries: new WeakMap(), independentTmuxClients: new WeakSet(), independentTmuxReplays: new WeakMap(),
       TERMINAL_STREAM_EPOCH: 'test', attachmentSpawnBackoff: { check() {}, spawn: (fn: () => unknown) => fn() },
-      getPtyProvider: getProvider,
+
       getTmuxBinary: () => 'tmux', supportsTmuxClientFeatures: async () => true, runTmux,
       buildInteractiveColorEnvironment: (env: unknown) => env, buildAugmentedPath: () => process.env.PATH,
       getCachedTmuxLayout: async () => null, getActiveProgramFromTmuxLayout: () => null,
@@ -158,10 +151,10 @@ it('retains the window throughout refresh and presents the measured grid without
     let releaseProvider!: () => void;
     const heldProvider = new Promise<void>(resolve => { releaseProvider = resolve; });
     let providerStarted = false;
-    getProvider.mockImplementationOnce(async () => {
+    getDisplay.mockImplementationOnce(async (cols, rows) => {
       providerStarted = true;
       await heldProvider;
-      return provider;
+      return openDisplay(cols, rows);
     });
     const interrupted = new Socket(); sockets.push(interrupted);
     context.handleTerminalWebSocket(interrupted, 'backend', 'interrupted', { independentTmux: true, flowControl: true }, { cols: 100, rows: 32 });

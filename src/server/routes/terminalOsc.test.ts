@@ -14,6 +14,7 @@ function sniffer() {
   const names = ['sniffOsc', 'parseConEmuProgressReport', 'parseOsc777NotificationBody', 'processSessionOutput', 'recordSessionOutputActivity', 'scheduleNativeStatusRecovery', 'cancelNativeStatusRecovery'];
   const code = ast.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text ?? '')).map(node => node.getText(ast)).join('\n');
   const context = vm.createContext({
+    mouseInputFor: () => ({ observe() {} }),
     OSC_ANY_PATTERN: /\x1b\](\d+);([^\x07\x1b]*)(\x07|\x1b\\)/g,
     OSC_SNIFF_CAP: 512 * 1024, incompleteOscSuffix, parseAgentEvent,
     parseTitleCwd: () => null, parseOsc7Cwd: () => null,

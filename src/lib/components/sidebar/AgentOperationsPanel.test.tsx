@@ -199,9 +199,9 @@ describe('AgentOperationsPanel', () => {
     await user.click(screen.getByRole('button', { name: '创建第一个任务' }));
     await user.type(screen.getByLabelText('任务内容'), '检查项目');
     await user.click(screen.getByRole('button', { name: '更多设置' }));
-    expect(screen.getByLabelText('终端类型')).toHaveProperty('value', mode);
+    expect(screen.queryByLabelText('终端类型')).toBeNull();
     await user.click(screen.getByRole('button', { name: '创建任务' }));
-    await waitFor(() => expect(apiMocks.saveAgentAutomation).toHaveBeenCalledWith(expect.objectContaining({ mode, targetSessionId: null })));
+    await waitFor(() => expect(apiMocks.saveAgentAutomation).toHaveBeenCalledWith(expect.objectContaining({ mode: 'tmux', targetSessionId: null })));
   });
 
   it('starts with an orienting empty state and reveals a compact form with custom scheduling on demand', async () => {

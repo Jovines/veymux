@@ -105,6 +105,7 @@ export class AutomationStore {
     mode?: 'shell' | 'tmux';
     schedule: AutomationSchedule;
   }): AgentAutomation {
+    if (input.mode === 'shell') throw new Error('Shell mode has been retired; select tmux');
     const now = Date.now();
     const existing = input.id ? this.get(input.id) : null;
     const createdAt = existing?.createdAt ?? now;
@@ -116,7 +117,7 @@ export class AutomationStore {
       command: input.command.trim(),
       prompt: input.prompt?.trim() ?? '',
       targetSessionId: input.targetSessionId?.trim() || null,
-      mode: input.mode ?? existing?.mode ?? 'shell',
+      mode: input.mode ?? existing?.mode ?? 'tmux',
       schedule: input.schedule,
       createdAt,
       updatedAt: now,

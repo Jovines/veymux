@@ -443,7 +443,7 @@ export const MultiTerminalView: React.FC<MultiTerminalViewProps> = ({
   showDebug,
   terminalFocusAvailable = true,
   terminalReferenceAvailable = terminalFocusAvailable,
-  defaultSessionMode = 'shell',
+  defaultSessionMode = 'tmux',
   defaultTmuxSessionName = '',
   connectionPrioritySessionId = null,
   connectionPriorityReady = true,

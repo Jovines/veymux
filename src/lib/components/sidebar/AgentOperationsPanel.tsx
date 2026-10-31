@@ -632,7 +632,7 @@ function AutomationForm({ agents, sessions, activeSessionId, defaultSessionMode,
   const [prompt, setPrompt] = useState(initial?.prompt ?? '');
   const [targetSessionId, setTargetSessionId] = useState(initial?.targetSessionId ?? '');
   const [targetMode, setTargetMode] = useState<'new' | 'existing'>(initial?.targetSessionId ? 'existing' : 'new');
-  const [sessionMode, setSessionMode] = useState(initial ? initial.mode ?? 'shell' : defaultSessionMode);
+  const sessionMode = defaultSessionMode === 'shell' ? 'tmux' : defaultSessionMode;
   const [kind, setKind] = useState<'interval' | 'daily'>(initial?.schedule.kind ?? 'interval');
   const [everyMinutes, setEveryMinutes] = useState(initial?.schedule.kind === 'interval' ? initial.schedule.everyMinutes : 60);
   const [time, setTime] = useState(initial?.schedule.kind === 'daily' ? initial.schedule.time : '09:00');
@@ -750,11 +750,6 @@ function AutomationForm({ agents, sessions, activeSessionId, defaultSessionMode,
               </select>
             </label>
             {targetMode === 'new' ? <>
-              <label className="block space-y-1 text-[10px] text-muted-foreground">终端类型
-                <select className={inputClass} value={sessionMode} onChange={event => setSessionMode(event.target.value as 'shell' | 'tmux')}>
-                  <option value="shell">Shell</option><option value="tmux">tmux</option>
-                </select>
-              </label>
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="min-w-0 space-y-1 text-[10px] text-muted-foreground">Agent / Plugin
                   <select className={inputClass} value={selectedAgentSlug} onChange={(event) => setSelectedAgentSlug(event.target.value)}>

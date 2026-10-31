@@ -65,17 +65,4 @@ function checkTmux({ platform = process.platform, uid = process.getuid?.(), find
     : { ok: false, installed: false, error: `tmux installation did not produce a usable executable. Run: ${plan.hint}. ${(installed.stderr || installed.error || 'Installer returned without a working tmux').trim().slice(-1500)}` };
 }
 
-function probeNodePty(ptyRoot) {
-  const pty = require(ptyRoot);
-  // A stale/nonexistent $SHELL (or a minimal distro without bash) does not mean
-  // the native addon needs recompiling. Probe the portable system shell.
-  const child = pty.spawn(process.platform === 'win32' ? process.env.ComSpec || 'cmd.exe' : '/bin/sh',
-    process.platform === 'win32' ? ['/c', 'exit', '0'] : ['-c', 'exit 0'], { name: 'xterm', cols: 80, rows: 24 });
-  child.kill();
-}
-
-function clearPtyModuleCache(ptyRoot) {
-  for (const file of Object.keys(require.cache)) if (file.startsWith(ptyRoot + path.sep)) delete require.cache[file];
-}
-
-module.exports = { findExecutable, runFile, tmuxInstallPlan, checkTmux, probeNodePty, clearPtyModuleCache };
+module.exports = { findExecutable, runFile, tmuxInstallPlan, checkTmux };

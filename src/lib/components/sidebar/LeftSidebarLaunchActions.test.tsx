@@ -61,10 +61,10 @@ describe('LeftSidebar launch actions', () => {
       onReorderSplitWorkspace={vi.fn()} onRenameSplitWorkspace={vi.fn()} onCombineSplitSessions={vi.fn()}
       onReorderSessions={vi.fn()} onOpenSettings={vi.fn()} /></I18nProvider>);
     await user.click(screen.getByRole('button', { name: 'More actions' }));
-    await user.click(screen.getByRole('button', { name: mode === 'shell' ? 'Shell' : 'Tmux' }));
+    expect(screen.queryByRole('button', { name: 'Shell' })).toBeNull();
     await user.click(await screen.findByText('Recent conversations'));
     await user.click(await screen.findByRole('button', { name: 'Resume Original conversation' }));
-    expect(onNewSession).toHaveBeenCalledWith(expect.objectContaining({ mode, cwd: '/work', command: 'codex resume native-original' }));
+    expect(onNewSession).toHaveBeenCalledWith(expect.objectContaining({ mode: 'tmux', cwd: '/work', command: 'codex resume native-original' }));
   });
   it.each(['New Codex', 'New terminal'])('shows waiting on the requested launcher (%s), then clears it on failure and retry', async (name) => {
     vi.useFakeTimers();
@@ -141,10 +141,10 @@ describe('LeftSidebar launch actions', () => {
     );
 
     await user.click(screen.getByRole('button', { name: 'New terminal' }));
-    expect(onNewSession).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'shell' }));
+    expect(onNewSession).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'tmux' }));
 
     await user.click(screen.getByRole('button', { name: 'New Codex' }));
-    expect(onNewSession).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'shell', command: 'codex' }));
+    expect(onNewSession).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'tmux', command: 'codex' }));
 
     await user.click(screen.getByRole('button', { name: 'More actions' }));
     expect(screen.getByRole('region', { name: 'Start a session' })).toBeTruthy();

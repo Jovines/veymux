@@ -3948,10 +3948,9 @@ async function main(): Promise<void> {
 
   if (options.foreground) {
     const bootChecks = runBootChecks();
-    if (!bootChecks.nodePty.ok || !bootChecks.tmux.ok) {
+    if (!bootChecks.tmux.ok) {
       for (const line of formatBootCheckReport(bootChecks, colorsEnabled)) console.log(line);
     }
-    if (!bootChecks.nodePty.ok) throw new Error('Native terminal initialization failed; see the boot check above.');
     warnIfAuthDisabled(options.host ?? DEFAULT_HOST);
     // Dynamic import keeps terminal.ts side-effects (loadClientStatesFromDisk
     // etc.) out of fast paths like `veymux --tls` / `--status`.
@@ -4070,7 +4069,7 @@ async function main(): Promise<void> {
 
   // —— Boot check: 确保原生模块和系统依赖可用 ——
   const bootChecks = runBootChecks();
-  if (!bootChecks.nodePty.ok || !bootChecks.tmux.ok) {
+  if (!bootChecks.tmux.ok) {
     console.log(c.dim("Boot checks:"));
     for (const line of formatBootCheckReport(bootChecks, colorsEnabled)) {
       console.log(line);
@@ -4078,7 +4077,6 @@ async function main(): Promise<void> {
     console.log("");
   }
 
-  if (!bootChecks.nodePty.ok) process.exit(1);
 
   await runFirstRunWizard();
 

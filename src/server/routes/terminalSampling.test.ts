@@ -128,7 +128,7 @@ class Socket extends EventEmitter {
   async message(value: unknown) { await this.listeners('message')[0](JSON.stringify(value)); }
 }
 
-it('keeps the real WS handler PTYs through flow pauses, while unsubscribe/reconnect initialize fresh streams', async () => {
+it('keeps the real WS handler display streams through flow pauses, while unsubscribe/reconnect initialize fresh streams', async () => {
   vi.useFakeTimers();
   const ptys: Array<{ emit(data: string): void; kill: ReturnType<typeof vi.fn>; write: ReturnType<typeof vi.fn> }> = [];
   const spawn = vi.fn(() => {
@@ -146,7 +146,7 @@ it('keeps the real WS handler PTYs through flow pauses, while unsubscribe/reconn
   });
   const outputActivity = new TerminalOutputActivity(() => {});
   outputActivity.record(); vi.advanceTimersByTime(200); outputActivity.record(); vi.advanceTimersByTime(400);
-  const session = { outputActivity, mode: 'tmux', tmuxSessionName: 'task', ptyProcess: { pid: 1 },
+  const session = { outputActivity, mode: 'tmux', tmuxSessionName: 'task', ptyProcess: { pid: 1, createDisplay: async () => spawn() },
     focusAggregation: { effectiveFocused: true, focusedClients: new Map() },
     clients: new Map(), cols: 80, rows: 24, cwd: '/work', activeProgram: null, agentLeftAt: null, lastPromptState: 'idle' };
   const pane = { command: 'codex', currentPath: '/work', title: 'task' };

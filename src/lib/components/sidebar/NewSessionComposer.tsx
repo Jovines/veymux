@@ -133,7 +133,7 @@ export function NewSessionComposer({
 
   const startSession = () => {
     const command = launchCommand.trim() || defaultCommand;
-    if (launchPending || (customCommandSelected && !command)) return;
+    if (launchPending || !tmuxAvailable || (customCommandSelected && !command)) return;
     saveCommand();
     onLaunchAgent(launchAgent, command);
   };
@@ -192,24 +192,7 @@ export function NewSessionComposer({
       </div>
 
       <fieldset disabled={launchPending} className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain border-0 px-3 pb-1">
-        <div className="flex min-h-11 items-center justify-between gap-3">
-          <span className="shrink-0 text-[11px] text-muted-foreground">{t('sidebar.sessionMode')}</span>
-          <div className="grid grid-cols-2 gap-1 rounded-lg bg-surface p-0.5">
-            {(['shell', 'tmux'] as const).map((item) => (
-              <button
-                key={item}
-                type="button"
-                disabled={item === 'tmux' && !tmuxAvailable}
-                onClick={() => onOptionsChange({ ...options, mode: item })}
-                aria-pressed={options.mode === item}
-                title={item === 'tmux' ? t(tmuxAvailable ? 'sidebar.tmuxKeepsRunning' : 'sidebar.newTmuxDisabled') : undefined}
-                className={`min-h-9 rounded-md px-4 text-[11px] font-medium transition ${options.mode === item ? 'bg-surface-2 text-foreground' : 'text-muted-foreground hover:text-foreground'} disabled:cursor-not-allowed disabled:opacity-40`}
-              >
-                {item === 'shell' ? t('sidebar.newShell') : t('sidebar.newTmux')}
-              </button>
-            ))}
-          </div>
-        </div>
+        {!tmuxAvailable && <p role="status" className="py-2 text-xs text-muted-foreground">{locale === 'zh' ? '请在服务电脑安装或升级 tmux 3.4+，然后重试。' : 'Install or upgrade tmux 3.4+ on the server, then retry.'}</p>}
 
         <div className="mt-1 flex items-center justify-between">
           <span className="text-[11px] text-muted-foreground">{t('sidebar.startupCommand')}</span>
@@ -364,7 +347,7 @@ export function NewSessionComposer({
       <div className="shrink-0 bg-surface px-3 pb-3 pt-2">
         {launchFeedback}
         {launchError && <p role="alert" className="mb-2 text-[11px] leading-relaxed text-destructive">{launchError}</p>}
-        <button type="button" onClick={startSession} disabled={launchPending || (customCommandSelected && !launchCommand.trim())} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-primary px-3 text-[12px] font-semibold text-primary-foreground transition hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-40" aria-label={t('sidebar.launchSessionWith', { name: launchName })}>
+        <button type="button" onClick={startSession} disabled={launchPending || !tmuxAvailable || (customCommandSelected && !launchCommand.trim())} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-primary px-3 text-[12px] font-semibold text-primary-foreground transition hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-40" aria-label={t('sidebar.launchSessionWith', { name: launchName })}>
           {launchPending ? <LoaderCircle size={14} /> : launchAgent ? <AgentBrandAvatar agent={launchAgent} size={15} /> : <Terminal size={14} />}<span className="truncate">{launchPending ? t('sidebar.sessionCreating') : t('sidebar.launchSessionWith', { name: launchName })}</span>
         </button>
         {footerActions}

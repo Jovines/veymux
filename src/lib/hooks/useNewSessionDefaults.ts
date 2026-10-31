@@ -19,29 +19,29 @@ interface PersistedDefaults {
 }
 
 function isNewSessionMode(value: unknown): value is NewSessionMode {
-  return value === 'shell' || value === 'tmux';
+  return value === 'tmux';
 }
 
 function loadDefaults(): { mode: NewSessionMode; tmuxName: string; userSelectedMode: NewSessionMode | null } {
   if (typeof window === 'undefined') {
-    return { mode: 'shell', tmuxName: '', userSelectedMode: null };
+    return { mode: 'tmux', tmuxName: '', userSelectedMode: null };
   }
 
   try {
     const stored = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!stored) {
-      return { mode: 'shell', tmuxName: '', userSelectedMode: null };
+      return { mode: 'tmux', tmuxName: '', userSelectedMode: null };
     }
 
     const data = JSON.parse(stored) as PersistedDefaults;
     const userSelectedMode = data.newSessionModeUserSelected === true && isNewSessionMode(data.newSessionMode)
       ? data.newSessionMode
       : null;
-    const mode = userSelectedMode ?? 'shell';
+    const mode = userSelectedMode ?? 'tmux';
     const tmuxName = typeof data.newSessionTmuxName === 'string' ? data.newSessionTmuxName : '';
     return { mode, tmuxName, userSelectedMode };
   } catch {
-    return { mode: 'shell', tmuxName: '', userSelectedMode: null };
+    return { mode: 'tmux', tmuxName: '', userSelectedMode: null };
   }
 }
 
@@ -63,15 +63,15 @@ function persistDefaults(updates: Partial<{ newSessionMode: NewSessionMode; newS
 export function useNewSessionDefaults(): UseNewSessionDefaultsReturn {
   const [state, setState] = React.useState(loadDefaults);
 
-  const setNewSessionMode = React.useCallback((mode: NewSessionMode, options?: { userInitiated?: boolean }) => {
+  const setNewSessionMode = React.useCallback((_mode: NewSessionMode, options?: { userInitiated?: boolean }) => {
     const userInitiated = options?.userInitiated !== false;
     setState((prev) => ({
       ...prev,
-      mode,
-      userSelectedMode: userInitiated ? mode : prev.userSelectedMode,
+      mode: 'tmux',
+      userSelectedMode: userInitiated ? 'tmux' : prev.userSelectedMode,
     }));
     if (userInitiated) {
-      persistDefaults({ newSessionMode: mode, newSessionModeUserSelected: true });
+      persistDefaults({ newSessionMode: 'tmux', newSessionModeUserSelected: true });
     }
   }, []);
 

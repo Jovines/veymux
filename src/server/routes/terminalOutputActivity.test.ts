@@ -14,6 +14,7 @@ function pipeline(mode: 'shell' | 'tmux' = 'shell') {
   const broadcastEvent = vi.fn();
   const sessions = new Map([['backend', session]]);
   const context = vm.createContext({
+    mouseInputFor: () => ({ observe() {} }),
     Date, process, TerminalOutputActivity, terminalSessions: sessions, broadcastEvent,
     wsClients: new Map(), tmuxAttachments: new WeakMap(), tmuxClientReaper: { stop: (pty: { kill(): void }) => pty.kill() },
     updateFocusTrackingFromOutput() {}, sniffOsc: () => ({ agentEvents: [] }), terminalProgramStatus: () => ({ feed: () => ({}), exit: () => ({ changed: false }) }),

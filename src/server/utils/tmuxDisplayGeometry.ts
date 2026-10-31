@@ -3,7 +3,7 @@ import { claimTmuxSize } from './tmuxSizeOwnership.js';
 import { readTmuxObserverSize, retainTmuxObserverSize } from './tmuxObserverSize.js';
 
 type Size = { cols: number; rows: number };
-type Observer = Size & { ptyProcess: { pid?: number; resize(cols: number, rows: number): void } };
+type Observer = Size & { ptyProcess: { pid?: number; resize(cols: number, rows: number): void; resizeAsync?(cols: number, rows: number): Promise<void> } };
 
 /** All tmux display entries use this owner/observer transaction. Resizing a
  * display without its observer makes refreshing the page shrink the window.
@@ -24,6 +24,9 @@ export class TmuxDisplayGeometry {
   readServerSize(): Promise<Size> { return readTmuxObserverSize(this.run, this.sessionName); }
 
   async prepareAttach(size: Size, supportsOwnership: boolean): Promise<void> {
+    // Control-mode displays share the session connection. Its open operation
+    // applies measured dimensions and awaits tmux before the first frame.
+    if (this.observer.ptyProcess.resizeAsync) return;
     const clients = (await this.run(['list-clients', '-t', this.sessionName, '-F', '#{client_pid} #{client_tty} #{client_flags}']))
       .split('\n').map(line => line.trim().split(/\s+/));
     const metadata = clients.find(([pid]) => pid === String(this.observer.ptyProcess.pid));
@@ -43,6 +46,11 @@ export class TmuxDisplayGeometry {
     const same = this.current.cols === size.cols && this.current.rows === size.rows;
     const server = await this.readServerSize();
     const serverMatches = server.cols === size.cols && server.rows === size.rows;
+    if (this.observer.ptyProcess.resizeAsync) {
+      if (!serverMatches) await this.observer.ptyProcess.resizeAsync(size.cols, size.rows);
+      this.observer.cols = size.cols; this.observer.rows = size.rows; this.current = size;
+      return { ok: true, ...size, redraw: false, changed: !serverMatches };
+    }
     if (same && serverMatches) {
       retainTmuxObserverSize(this.observer, size.cols, size.rows);
       return { ok: true, ...this.size, redraw: false, changed: false };
