@@ -4,9 +4,35 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { SessionWorkspace } from './SessionWorkspace';
 import { SessionViewActions } from './SessionViewActions';
 import { ShareAccessContext } from '../../federation/ShareAccessContext';
+import { useSessionDirectoryStore } from '../../stores/useSessionDirectory';
 vi.mock('./SessionChatView', () => ({ SessionChatView: ({ active, visible }: { active: boolean; visible: boolean }) => <div data-chat-active={active} data-chat-visible={visible}>Chat view</div> }));
 beforeEach(() => { vi.stubGlobal('fetch', vi.fn(async (_url, init?: RequestInit) => Response.json({ mode: init?.body ? JSON.parse(String(init.body)).mode : null, updatedAt: 1, chatEligibility: { allowed: true, program: 'codex' } }))); });
-afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); useSessionDirectoryStore.getState().replace([]); localStorage.clear(); vi.unstubAllGlobals(); });
+it('does not construct terminals for chat slides, and creates one on the first explicit terminal switch', async () => {
+  const { SessionModeSwitch } = await import('./SessionModeSwitch');
+  useSessionDirectoryStore.getState().replace([{ sessionId: 'chat-only-slide', name: 'Session', lastActivity: 1, viewMode: 'chat' }]);
+  const terminal = vi.fn((visible: boolean) => <textarea aria-label="on-demand terminal" data-visible={visible} defaultValue="preserved" />);
+  const tree = (active: boolean) => <><SessionModeSwitch sessionId="chat-only-slide" /><SessionWorkspace sessionId="chat-only-slide" name="Session" active={active} visible={active}>{terminal}</SessionWorkspace></>;
+  const view = render(tree(false));
+  await screen.findByText('Chat view');
+  expect(terminal).not.toHaveBeenCalled();
+  view.rerender(tree(true));
+  expect(terminal).not.toHaveBeenCalled();
+  expect(screen.queryByRole('textbox')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '切换到终端' }));
+  const input = await screen.findByRole('textbox');
+  fireEvent.click(screen.getByRole('button', { name: '切换到对话' }));
+  await waitFor(() => expect(input.getAttribute('data-visible')).toBe('false'));
+  expect(screen.getByRole('textbox')).toBe(input);
+});
+it('still creates the measured terminal for a new Agent launched into chat', async () => {
+  useSessionDirectoryStore.getState().replace([{ sessionId: 'chat-startup-terminal', name: 'Session', lastActivity: 1, viewMode: 'chat' }]);
+  const terminal = vi.fn((visible: boolean) => <textarea aria-label="startup terminal" data-visible={visible} />);
+  render(<SessionWorkspace sessionId="chat-startup-terminal" name="Session" active terminalStartupPending>{terminal}</SessionWorkspace>);
+  expect(screen.getByRole('textbox', { hidden: true }).getAttribute('data-visible')).toBe('true');
+  expect(terminal).toHaveBeenCalled();
+  await screen.findByText('Chat view');
+});
 it('keeps mode actions in the existing session menu and retains the terminal when switching', async () => {
   const done = vi.fn();
   const { container } = render(<><div data-workspace><SessionWorkspace sessionId="canvas-test" name="Task" active>{visible => <textarea data-visible={visible} defaultValue="keep terminal" />}</SessionWorkspace></div><SessionViewActions sessionId="canvas-test" onDone={done} /></>);

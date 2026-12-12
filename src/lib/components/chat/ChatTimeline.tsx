@@ -6,16 +6,17 @@ import { ChatMessageViewport } from './ChatMessageViewport';
 import { LoadingSpinner } from '../ui/Loading';
 import { ChatMarkdown } from './ChatMarkdown';
 import { getChatRichContent, loadChatRichContent } from './chatRenderers';
-import { attachmentToken } from './chatComposerContent';
+import { attachmentToken, type ChatQuote } from './chatComposerContent';
 import { parseChatDisplayDraft } from './chatDisplayContent';
 import { ChatAttachmentCards } from './ChatAttachmentCards';
 import { useChatAttachmentPreview } from './useChatAttachmentPreview';
 import { ChatInlineContent } from './ChatInlineContent';
+import { ChatQuotePreview } from './ChatQuotePreview';
 import { TerminalPeekTrigger } from './SessionTerminalPeek';
 import { chatReplyExcerpt } from '../../../server/shared/chatReplyContext';
 import { ChatTime } from './ChatTime';
 export { chatTime } from './ChatTime';
-const builtInIcons = new Set(['amp', 'claude', 'codex', 'copilot', 'cursor', 'droid', 'gemini', 'goose', 'grok', 'kimi', 'opencode']);
+const builtInIcons = new Set(['amp', 'antigravity', 'claude', 'codex', 'copilot', 'cursor', 'droid', 'gemini', 'goose', 'grok', 'kimi', 'opencode']);
 export function ChatAgentLabel({ name, slug, waiting = false }: { name: string; slug?: string; waiting?: boolean }) {
   const icon = slug && builtInIcons.has(slug) ? `url(/icons/agents/${slug}.svg) center / contain no-repeat` : undefined;
   return <span className={`inline-flex items-center gap-2 font-medium text-foreground/75${waiting ? ' chat-agent-waiting' : ''}`}>{icon ? <span aria-hidden="true" className="h-4 w-4 shrink-0 bg-current" style={{ mask: icon, WebkitMask: icon }} /> : <Bot size={15} aria-hidden="true" />}<span>{name}</span></span>;
@@ -30,11 +31,15 @@ export function ChatReferenceCard({ reference, onRemove }: { reference: ChatRefe
   </blockquote>;
 }
 export function ChatUserContent({ content }: { content: string }) {
-  const parsed = parseChatContent(content);
-  const draft = parseChatDisplayDraft(parsed.text);
+  const { parsed, draft, separateFiles } = useMemo(() => {
+    const parsedContent = parseChatContent(content);
+    const parsedDraft = parseChatDisplayDraft(parsedContent.text);
+    const files = parsedDraft.attachments.filter(file => !file.reference || !parsedDraft.text.includes(attachmentToken(file)));
+    return { parsed: parsedContent, draft: parsedDraft, separateFiles: files };
+  }, [content]);
   const { onPreview, preview } = useChatAttachmentPreview(draft.attachments);
-  const separateFiles = draft.attachments.filter(file => !file.reference || !draft.text.includes(attachmentToken(file)));
-  return <>{parsed.reference && <ChatReferenceCard reference={parsed.reference} />}<ChatAttachmentCards files={separateFiles} onPreview={onPreview} />{draft.text && <p className="whitespace-pre-wrap break-words text-base leading-7"><ChatInlineContent text={draft.text} files={draft.attachments} mentions={draft.mentions} onPreview={onPreview} /></p>}{preview}</>;
+  const [previewQuote, setPreviewQuote] = useState<ChatQuote | null>(null);
+  return <>{parsed.reference && <ChatReferenceCard reference={parsed.reference} />}<ChatAttachmentCards files={separateFiles} onPreview={onPreview} />{draft.text && <p className="whitespace-pre-wrap break-words text-base leading-7"><ChatInlineContent text={draft.text} files={draft.attachments} mentions={draft.mentions} quotes={draft.quotes} onPreview={onPreview} onPreviewQuote={setPreviewQuote} /></p>}{preview}{previewQuote && <ChatQuotePreview quote={previewQuote} close={() => setPreviewQuote(null)} />}</>;
 }
 export function ChatUserMessage({ content, createdAt, status, messageId, actionsOpen, children, delivery }: { content: string; createdAt: number; status: string; messageId?: string; actionsOpen?: boolean; children?: ReactNode; delivery?: ReactNode }) {
   return <article data-chat-turn="user" data-chat-message={messageId} data-actions-open={actionsOpen || undefined} className="ml-auto flex w-fit max-w-[88%] flex-col items-end sm:max-w-[85%]">

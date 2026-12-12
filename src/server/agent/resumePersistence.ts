@@ -36,17 +36,6 @@ export function normalizePersistedAgentResumeInfo(input: unknown): PersistedAgen
   };
 }
 
-/** A dead shell is worth rebuilding only when it can restore an Agent conversation. */
-export function canRestoreDeadAgentShell(input: {
-  cwd?: string | null;
-  agentResume?: PersistedAgentResumeInfo | null;
-}): boolean {
-  return typeof input.cwd === 'string'
-    && input.cwd.trim().length > 0
-    && typeof input.agentResume?.sessionId === 'string'
-    && input.agentResume.sessionId.length > 0;
-}
-
 /**
  * A live Agent process can confirm recovery even when its session-start hook
  * is delayed or unavailable. Require both the Agent identity and the native

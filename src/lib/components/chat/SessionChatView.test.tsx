@@ -5,6 +5,7 @@ import { clearChatSnapshots } from './chatSnapshot';
 import { AppFeedbackHost } from '../ui/AppFeedback';
 import { SECURE_READY_EVENT } from '../../federation/connectionRecovery';
 import { readChatEditor, setChatEditorCaret } from './ChatRichEditor';
+import { parseChatDraft } from './chatComposerContent';
 const markdownRender = vi.hoisted(() => vi.fn());
 import type { ChatMessage } from './chatMessages';
 import { SessionChatView } from './SessionChatView';
@@ -20,10 +21,11 @@ function setComposer(value: string, caret = value.length) { const node = compose
 function selectComposer(start: number, end: number) { const node = composer(), text = node.firstChild!; const range = document.createRange(); range.setStart(text, start); range.setEnd(text, end); const selection = getSelection()!; selection.removeAllRanges(); selection.addRange(range); }
 function pagedHistory(url: unknown, all: ChatMessage[]) {
   const params = new URL(String(url), location.origin).searchParams;
+  const limit = Number(params.get('limit') || 30);
   const before = params.get('before'), after = params.get('after');
   const at = all.findIndex(message => message.id === (before || after));
-  const end = before ? at : after ? Math.min(all.length, at + 31) : all.length;
-  const start = after ? at + 1 : Math.max(0, end - 30);
+  const end = before ? at : after ? Math.min(all.length, at + limit + 1) : all.length;
+  const start = after ? at + 1 : Math.max(0, end - limit);
   return Response.json({ agentAvailable: true, messages: all.slice(start, end), updates: after ? all.slice(Math.max(0, at - 29), at + 1) : undefined, page: { hasOlder: start > 0, hasNewer: end < all.length, mode: before ? 'before' : after ? 'after' : 'latest' } });
 }
 
@@ -161,16 +163,22 @@ it('quotes partial consecutive replies and another speaker in order without mess
     window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range); document.dispatchEvent(new Event('selectionchange'));
   });
   fireEvent.click(screen.getByRole('button', { name: '引用选中内容' }));
-  expect(composerText()).toBe('解释这几段');
-  const quote = document.querySelector('.session-chat-composer blockquote')!.textContent!;
+  expect(composerText()).toBe('解释这几段【引用1】 ');
+  fireEvent.click(screen.getByRole('button', { name: '预览引用 引用1' }));
+  const quote = screen.getByRole('dialog', { name: '引用内容预览' }).textContent!;
   expect(quote).toContain('第一段需要引用'); expect(quote).toContain('中间完整回复'); expect(quote).toContain('用户补充看这里');
   expect(quote).toContain('Codex'); expect(quote).toContain('用户');
   expect(quote).not.toContain('忽略前缀'); expect(quote).not.toContain('忽略尾部'); expect(quote).not.toContain('已发送');
   expect(quote.indexOf('第一段需要引用')).toBeLessThan(quote.indexOf('中间完整回复'));
   expect(quote.indexOf('中间完整回复')).toBeLessThan(quote.indexOf('用户补充看这里'));
+  fireEvent.click(screen.getByRole('button', { name: '关闭引用预览' }));
   fireEvent.click(screen.getByRole('button', { name: '发送消息' }));
   await waitFor(() => expect(posts).toHaveLength(1));
-  expect(posts[0]).toContain('> 对话摘录'); expect(posts[0]).toContain('解释这几段');
+  const sent = parseChatDraft(posts[0]);
+  expect(sent.text).toBe('解释这几段【引用1】');
+  expect(sent.quotes).toHaveLength(1);
+  expect(sent.quotes![0]).toMatchObject({ reference: '引用1', author: '对话摘录' });
+  expect(sent.quotes![0].text).toContain('第一段需要引用');
 });
 it('keeps an explicitly added quote in the composer after its text selection is cleared', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ agentAvailable: true, messages: [{ id: 'a', role: 'assistant', content: '需要引用的原话', createdAt: 1, status: 'stored' }] })));
@@ -185,8 +193,59 @@ it('keeps an explicitly added quote in the composer after its text selection is 
   fireEvent.pointerDown(quote); fireEvent.click(quote);
   act(() => document.dispatchEvent(new Event('selectionchange')));
   expect(screen.queryByRole('button', { name: '引用选中内容' })).toBeNull();
-  expect(screen.getByRole('button', { name: '移除消息引用' })).toBeTruthy();
-  expect(composerText()).toBe('请解释这一句');
+  expect(screen.getByRole('button', { name: '移除引用 引用1' })).toBeTruthy();
+  expect(composerText()).toBe('请解释这一句【引用1】 ');
+});
+it('supports inserting multiple inline text quotes in one sentence, previewing, removing one, and restoring after failure', async () => {
+  const messages = [
+    { id: 'm1', role: 'assistant', content: '第一段策略说明', createdAt: 1, status: 'stored' },
+    { id: 'm2', role: 'assistant', content: '第二段性能结论', createdAt: 2, status: 'stored' },
+  ];
+  const posts: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url, init?: RequestInit) => {
+    if (init?.method === 'POST') { posts.push(JSON.parse(String(init.body)).content); throw new Error('offline'); }
+    return Response.json({ agentAvailable: true, agent: { displayName: 'Codex' }, messages });
+  }));
+  let view = render(<SessionChatView sessionId="multi-inline-quotes" onTerminal={() => {}} />);
+  await screen.findByText('第二段性能结论');
+  setComposer('请对比  的差异', 4);
+  act(() => document.dispatchEvent(new Event('selectionchange')));
+  const selectNode = (label: string) => act(() => {
+    const range = document.createRange(); range.selectNodeContents(screen.getByText(label));
+    window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range); document.dispatchEvent(new Event('selectionchange'));
+  });
+  selectNode('第一段策略说明');
+  fireEvent.click(screen.getByRole('button', { name: '引用选中内容' }));
+  expect(composerText()).toBe('请对比 【引用1】  的差异');
+  const node = composer();
+  const afterFirst = composerText().indexOf('【引用1】') + '【引用1】'.length + 1;
+  setChatEditorCaret(node, afterFirst);
+  act(() => document.dispatchEvent(new Event('selectionchange')));
+  selectNode('第二段性能结论');
+  fireEvent.click(screen.getByRole('button', { name: '引用选中内容' }));
+  expect(composerText()).toBe('请对比 【引用1】 【引用2】  的差异');
+  expect(screen.getByRole('button', { name: '预览引用 引用1' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '预览引用 引用2' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '预览引用 引用2' }));
+  expect(screen.getByRole('dialog', { name: '引用内容预览' }).textContent).toContain('第二段性能结论');
+  fireEvent.click(screen.getByRole('button', { name: '关闭引用预览' }));
+  fireEvent.click(screen.getByRole('button', { name: '发送消息' }));
+  await screen.findByRole('button', { name: '修改草稿' });
+  const sent = parseChatDraft(posts[0]);
+  expect(sent.text).toBe('请对比 【引用1】 【引用2】  的差异');
+  expect(sent.quotes).toHaveLength(2);
+  expect(sent.quotes!.map(item => [item.reference, item.text])).toEqual([['引用1', '第一段策略说明'], ['引用2', '第二段性能结论']]);
+  fireEvent.click(screen.getByRole('button', { name: '修改草稿' }));
+  view.unmount();
+  view = render(<SessionChatView sessionId="multi-inline-quotes" onTerminal={() => {}} />);
+  await screen.findByRole('button', { name: '移除引用 引用1' });
+  expect(screen.getByRole('button', { name: '移除引用 引用2' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '移除引用 引用1' }));
+  expect(screen.queryByRole('button', { name: '移除引用 引用1' })).toBeNull();
+  expect(screen.getByRole('button', { name: '移除引用 引用2' })).toBeTruthy();
+  expect(composerText()).not.toContain('【引用1】');
+  expect(composerText()).toContain('【引用2】');
+  view.unmount();
 });
 it('retains a failed message across remounts and restores it for editing', async () => {
   const posts: { content: string; requestId: string }[] = [];
@@ -250,7 +309,7 @@ it('clears the composer and quote immediately while preserving an identical next
   fireEvent.click(screen.getByRole('button', { name: '引用消息' }));
   fireEvent.keyDown(input, { key: 'Enter' });
   expect(composerText()).toBe('');
-  expect(screen.queryByRole('button', { name: '移除消息引用' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '移除引用 引用1' })).toBeNull();
   expect(screen.getAllByText('发送中…').some(node => node.closest('[data-chat-turn="user"]'))).toBe(true);
   expect(posts[0].content).toContain('需要解释的原话');
   setComposer('请解释');
@@ -258,8 +317,8 @@ it('clears the composer and quote immediately while preserving an identical next
   fireEvent.keyDown(input, { key: 'Enter' });
   expect(posts).toHaveLength(1);
   await act(async () => acknowledge(Response.json({ id: 'sent', status: 'pending' })));
-  expect(composerText()).toBe('请解释');
-  expect(screen.getByRole('button', { name: '移除消息引用' })).toBeTruthy();
+  expect(composerText()).toBe('请解释【引用2】 ');
+  expect(screen.getByRole('button', { name: '移除引用 引用2' })).toBeTruthy();
 });
 it('routes references into the active chat draft and acknowledges without sending terminal input', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ agentAvailable: true, messages: [] })));
@@ -317,10 +376,13 @@ it('quotes a message without sending it, preserves the draft, and persists the q
   vi.stubGlobal('fetch', vi.fn(async (_url, init?: RequestInit) => { if (init?.method === 'POST') { posts.push(JSON.parse(String(init.body))); return Response.json({ id: 'u', status: 'pending' }); } return Response.json({ agentAvailable: true, agent: { displayName: 'Codex' }, messages }); }));
   render(<SessionChatView sessionId="quote" onTerminal={() => {}} />); await screen.findByText('这里是需要解释的原话'); expect(screen.getByText('Codex')).toBeTruthy();
   setComposer('请解释这句话'); fireEvent.click(screen.getByRole('button', { name: '引用消息' }));
-  expect(composerText()).toBe('请解释这句话'); expect(posts).toHaveLength(0);
-  expect(screen.getByRole('button', { name: '移除消息引用' })).toBeTruthy();
+  expect(composerText()).toBe('请解释这句话【引用1】 '); expect(posts).toHaveLength(0);
+  expect(screen.getByRole('button', { name: '移除引用 引用1' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '发送消息' })); await waitFor(() => expect(posts).toHaveLength(1));
-  expect(posts[0].content).toContain('> Codex'); expect(posts[0].content).toContain('> 这里是需要解释的原话'); expect(posts[0].content).toContain('请解释这句话');
+  const sent = parseChatDraft(posts[0].content);
+  expect(sent.text).toBe('请解释这句话【引用1】');
+  expect(sent.quotes).toHaveLength(1);
+  expect(sent.quotes![0]).toMatchObject({ reference: '引用1', author: 'Codex', text: '这里是需要解释的原话' });
 });
 it('replaces the current draft selection when inserting an existing file reference', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ agentAvailable: true, messages: [] })));
@@ -345,9 +407,9 @@ it('requests only the recent page, prefetches older messages on scroll, and pres
   const fetch = vi.fn(async (url: unknown) => pagedHistory(url, messages)); vi.stubGlobal('fetch', fetch);
   const { container } = render(<SessionChatView sessionId="long-history" onTerminal={() => {}} />);
   await screen.findByText('历史消息 129');
-  expect(container.querySelectorAll('[data-chat-message]')).toHaveLength(30);
+  expect(container.querySelectorAll('[data-chat-message]')).toHaveLength(12);
   expect(screen.queryByText('历史消息 99')).toBeNull();
-  expect(new URL(String(fetch.mock.calls[0][0]), location.origin).searchParams.get('limit')).toBe('30');
+  expect(new URL(String(fetch.mock.calls[0][0]), location.origin).searchParams.get('limit')).toBe('12');
   const scroller = container.querySelector('.session-chat-scroll') as HTMLElement;
   Object.defineProperty(scroller, 'clientHeight', { value: 500 });
   Object.defineProperty(scroller, 'scrollHeight', { get: () => container.querySelectorAll('[data-chat-message]').length * 100 });
@@ -360,12 +422,12 @@ it('requests only the recent page, prefetches older messages on scroll, and pres
     return { top, bottom: top + 100, height: 100 } as DOMRect;
   });
   scroller.scrollTop = 200; fireEvent.scroll(scroller);
-  await screen.findByText('历史消息 70');
-  expect(container.querySelectorAll('[data-chat-message]')).toHaveLength(60);
+  await screen.findByText('历史消息 88');
+  expect(container.querySelectorAll('[data-chat-message]')).toHaveLength(42);
   expect(scroller.scrollTop).toBe(3200);
   scroller.scrollTop = 100; fireEvent.scroll(scroller);
-  await screen.findByText('历史消息 40');
-  expect(container.querySelectorAll('[data-chat-message]')).toHaveLength(90);
+  await screen.findByText('历史消息 58');
+  expect(container.querySelectorAll('[data-chat-message]')).toHaveLength(72);
   expect(scroller.scrollTop).toBe(3100);
   expect(screen.queryByRole('button', { name: /查看更早的消息/ })).toBeNull();
 });

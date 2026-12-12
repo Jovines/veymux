@@ -7,12 +7,13 @@ import { readDeviceProfile } from './readDeviceProfile';
 import { currentConnectionPath, currentEntryClient } from './browserIntegration';
 import type { DeviceProfile } from '../../server/federation/deviceProfile';
 import { defaultDeviceName } from './deviceName';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import FederationAccess, { type FederationGrant, type FederationInviteInput } from '../../components/FederationAccess';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { FederationGrant, FederationInviteInput } from '../../components/FederationAccess';
+const FederationAccess = lazy(() => import('../../components/FederationAccess'));
 import type { PendingInvitation } from '../../server/federation/invitations';
 import { connectDevice, connectionRoutes, connectionAddresses, createEntryInvitation, authenticateKnownConnection, preferDirectConnection, connectServiceAddress, connectOpenService, currentSecureClient, getActiveClient, getIdentity, invalidateSecureTransport, savedConnection, SECURE_STATE_EVENT, type ConnectionIntent } from './browserIntegration';
 import { createInviteLink, createOnboardingInviteLink, parseInviteLink } from './inviteLink';
-import { SessionAccessView } from './SessionAccessView';
+const SessionAccessView = lazy(() => import('./SessionAccessView').then(m => ({ default: m.SessionAccessView })));
 import type { SecureClient } from './secureClient';
 import { LoginScreen } from '../components/auth/LoginScreen';
 import { OPEN_SERVICE_ACCESS_EVENT, type SessionShareRequest } from './accessEvents';
@@ -578,7 +579,7 @@ export function SecureAccessGate({ children }: { children: ReactNode }) {
   return <>
     <div className="h-full min-h-0" style={accessFailure ? { visibility: 'hidden' } : undefined}
       ref={element => element?.toggleAttribute('inert', !!accessFailure)} aria-hidden={accessFailure ? true : undefined}>
-    {ready ? fullService && !remoteSession ? children : <SessionAccessView client={authorizedClient!} desktopInvitation={desktopInvitation} initialSessionId={remoteSession} initialViewLayout={sharedLayout || savedConnection()?.viewLayout} initialViewMode={savedConnection()?.viewMode} /> : accessFailure ? null : checking && !error && !open ? <StartupScreen
+    {ready ? fullService && !remoteSession ? children : <Suspense fallback={null}><SessionAccessView client={authorizedClient!} desktopInvitation={desktopInvitation} initialSessionId={remoteSession} initialViewLayout={sharedLayout || savedConnection()?.viewLayout} initialViewMode={savedConnection()?.viewMode} /></Suspense> : accessFailure ? null : checking && !error && !open ? <StartupScreen
       status={showConnectionDetails ? '连接时间较长，仍在等待服务…' : connectionMessage}
       detail={showConnectionDetails ? displayName : undefined}
       actionLabel={showConnectionDetails ? '管理服务' : undefined}
@@ -599,7 +600,7 @@ export function SecureAccessGate({ children }: { children: ReactNode }) {
     </div> : <><div className="fixed left-0 right-0 top-[var(--safe-top-inset)] z-chrome sm:right-auto sm:w-72"><ServiceSwitcher /></div><LoginScreen serviceOrigin={displayOrigin} onManageServices={() => setOpen(true)} focusEnabled={!open} onLoginSuccess={() => { void readPermissions().catch(() => setError(true)); }} /></>}
     </div>
     {accessFailure && <AccessRecoveryScreen key={JSON.stringify([accessFailure.code, accessFailure.context])} failure={accessFailure} target={savedConnection()} settingsOpen={open} onRecovered={() => recoverAccess(accessFailure.context.targetServiceId)} onSettings={() => setOpen(true)} />}
-    {open && <FederationAccess initialShareSessionId={shareRequest?.inviteSessionId} initialShareSessionIds={shareRequest?.inviteSessionIds} initialViewLayout={shareRequest?.viewLayout} initialViewMode={shareRequest?.viewMode} onConnect={connect} onClose={() => {
+    {open && <Suspense fallback={null}><FederationAccess initialShareSessionId={shareRequest?.inviteSessionId} initialShareSessionIds={shareRequest?.inviteSessionIds} initialViewLayout={shareRequest?.viewLayout} initialViewMode={shareRequest?.viewMode} onConnect={connect} onClose={() => {
       if (incomingInvitation) {
         void window.veymuxDesktop?.dismissServiceInvitation?.().catch(() => {});
         if (nativeConnectionRef.current) nativeConnectionRef.current = nativeConnectionRef.current.then(value => value ? { ...value, invitation: undefined } : value);
@@ -610,6 +611,6 @@ export function SecureAccessGate({ children }: { children: ReactNode }) {
       onRename={async (subjectId, name) => { await (await getActiveClient()).request({ type: 'device-name', subjectId, name }); await refresh(); }}
       hasBackup={!!savedConnection() && connectionRoutes(savedConnection()!).length > 0} inviteAddresses={inviteAddresses} onCreateInvite={canManage ? invite : undefined}
       invitations={canManage ? invitations : []} onRevokeInvitation={canManage ? async invitationId => { try { const result = await (await getActiveClient()).request({ type: 'invite-revoke', invitationId }); if (result.revoked !== true) throw new Error('INVITATION_NOT_PENDING'); } finally { await refresh(); } } : undefined}
-      onRevoke={canManage ? async grantId => { await (await getActiveClient()).request(grantId.startsWith('route:') ? { type: 'route-revoke', grantId: grantId.slice(6) } : { type: 'revoke', grantId }); await refresh(); } : undefined} />}
+      onRevoke={canManage ? async grantId => { await (await getActiveClient()).request(grantId.startsWith('route:') ? { type: 'route-revoke', grantId: grantId.slice(6) } : { type: 'revoke', grantId }); await refresh(); } : undefined} /></Suspense>}
   </>;
 }

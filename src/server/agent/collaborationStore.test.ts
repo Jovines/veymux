@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,7 +31,8 @@ describe('CollaborationStore', () => {
     } finally { now.mockRestore(); }
     const third = send();
     expect(store.getMessage(third.id)?.status).toBe('pending');
-    const failure = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => { throw new Error('disk full'); });
+    const exec = DatabaseSync.prototype.exec;
+    const failure = vi.spyOn(DatabaseSync.prototype,'exec').mockImplementation(function(this:DatabaseSync,sql:string) { if(sql === 'COMMIT') throw new Error('disk full'); exec.call(this,sql); });
     try { expect(() => store.fail(third.id, 'test')).toThrow('disk full'); }
     finally { failure.mockRestore(); }
     expect(store.getMessage(third.id)?.status).toBe('pending');
@@ -53,7 +55,8 @@ describe('CollaborationStore', () => {
   it('rejects reply success on a failed durable write and permits an idempotent retry after recovery', () => {
     const store = new CollaborationStore(filePath), group = store.save({ name: 'Bridge', sessionIds: ['worker'] });
     const incoming = store.send({ groupId: group.id, fromSessionId: null, toSessionIds: ['worker'], kind: 'message', content: 'Run', integrationOrigin: { integrationId: 'bridge', source: 'integration' } })[0];
-    const fsync = vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(() => { throw new Error('disk unavailable'); });
+    const exec = DatabaseSync.prototype.exec;
+    const fsync = vi.spyOn(DatabaseSync.prototype,'exec').mockImplementation(function(this:DatabaseSync,sql:string) { if(sql === 'COMMIT') throw new Error('disk unavailable'); exec.call(this,sql); });
     try { expect(() => store.storeIntegrationReply(incoming.id, 'worker', 'Result', { idempotencyKey: 'result', responseKind: 'result' })).toThrow('disk unavailable'); }
     finally { fsync.mockRestore(); }
     expect(store.receipt(incoming.id).result_ids).toEqual([]);

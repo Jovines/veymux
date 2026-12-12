@@ -20,7 +20,7 @@ vi.mock('../terminal', () => terminalMocks);
 vi.mock('../utils/clientStateSync', () => clientStateMocks);
 
 import { useSessionPersistence, readCachedSessionPersistenceSnapshot } from './useSessionPersistence';
-import { getSessionDirectorySnapshot } from '../stores/useSessionDirectory';
+import { getSessionDirectorySnapshot, useSessionDirectoryStore } from '../stores/useSessionDirectory';
 
 const cachedSession = {
   sessionId: 'frontend-1',
@@ -100,6 +100,15 @@ describe('useSessionPersistence deletion races', () => {
     expect(getSessionDirectorySnapshot()[0]?.collectionRunId).toBe('collection-run');
     expect(readCachedSessionPersistenceSnapshot().sessions[0]?.collectionRunId).toBe('collection-run');
     expect(terminalMocks.getSessionInventory).toHaveBeenCalledOnce();
+  });
+
+  it('retains the inventory view mode in the session cache and directory before a workspace mounts', async () => {
+    terminalMocks.getSessionInventory.mockResolvedValue({ ...staleInventory, updatedAt: 2,
+      clientSessions: [{ ...staleInventory.clientSessions[0]!, viewMode: 'chat' }] });
+    const { result } = renderHook(() => useSessionPersistence());
+    await waitFor(() => expect(result.current.sessions[0]?.viewMode).toBe('chat'));
+    expect(useSessionDirectoryStore.getState().records[0]?.viewMode).toBe('chat');
+    expect(JSON.parse(localStorage.getItem('veymux-sessions-cache')!)[0].viewMode).toBe('chat');
   });
 
   it('does not resurrect a deleted session when the cold-start GET resolves late', async () => {

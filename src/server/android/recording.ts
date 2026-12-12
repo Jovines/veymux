@@ -1,3 +1,4 @@
+import { readSqliteValue, writeSqliteValue, removeSqliteValue } from '../utils/sqliteValue.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { promises as fs, constants } from 'node:fs';
 import { join } from 'node:path';
@@ -24,19 +25,19 @@ export class AndroidRecordings {
   private persist(job: Job): Promise<void> {
     job.writing = (job.writing ?? Promise.resolve()).catch(() => {}).then(async () => {
       const path = join(this.directory, `${job.info.id}.json`);
-      await fs.writeFile(`${path}.tmp`, JSON.stringify(job.info), { mode: 0o600 });
-      await fs.rename(`${path}.tmp`, path);
+      writeSqliteValue(path, job.info);
     });
     return job.writing;
   }
   private load(): Promise<void> {
     return this.loading ??= (async () => {
       await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
-      for (const name of await fs.readdir(this.directory)) {
+      const names = [...new Set((await fs.readdir(this.directory)).map(name => name.endsWith('.json.sqlite') ? name.slice(0,-7) : name))];
+      for (const name of names) {
         if (!/^[a-f0-9-]{36}\.json$/.test(name)) continue;
         try {
-          const info = JSON.parse(await fs.readFile(join(this.directory, name), 'utf8')) as AndroidRecording;
-          if (name !== `${info.id}.json` || info.name !== `veymux-recording-${info.id}.mp4`) continue;
+          const info = readSqliteValue<AndroidRecording>(join(this.directory, name));
+          if (!info || name !== `${info.id}.json` || info.name !== `veymux-recording-${info.id}.mp4`) continue;
           if (info.status !== 'ready' && info.status !== 'error') {
             info.status = 'error'; info.error = '录制因服务重启中断，文件可能不完整。';
           }
@@ -155,13 +156,13 @@ export class AndroidRecordings {
     if (!this.jobs.has(id)) return;
     const job = await this.get(id, ownerId);
     if (job.info.savedPath) {
-      await fs.rm(join(this.directory, `${id}.json`), { force: true });
+      removeSqliteValue(join(this.directory, `${id}.json`));
       this.jobs.delete(id);
       return;
     }
     await this.stop(id);
     await fs.rm(this.file(job), { force: true });
-    await fs.rm(join(this.directory, `${id}.json`), { force: true });
+    removeSqliteValue(join(this.directory, `${id}.json`));
     this.jobs.delete(id);
   }
   async stopAll(): Promise<void> { await Promise.all([...this.jobs.keys()].map(id => this.stop(id))); }

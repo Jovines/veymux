@@ -10,14 +10,14 @@ function route() {
   const ast = ts.createSourceFile('terminal.ts', source, ts.ScriptTarget.Latest, true);
   const statements = ast.statements.filter(node => node.getText(ast).startsWith('const terminalInputChecks =')
     || node.getText(ast).startsWith("router.post('/:sessionId/input-check',"));
-  const session = { ptyProcess: { write: vi.fn() }, mode: 'shell', lastOutputAt: 100,
+  const session = { ptyProcess: { write: vi.fn() }, mode: 'tmux', lastOutputAt: 100,
     agentSession: { status: 'done', activity: 1 }, outputActivity: undefined as TerminalOutputActivity | undefined };
   const record = { sessionId: 'front', backendSessionId: 'back' };
   let handler!: (req: unknown, res: unknown) => Promise<unknown>;
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
-  const probe = vi.fn(async (input: { paste: (text: string) => Promise<void> }) => {
-    await input.paste('td01234567'); await gate; session.lastOutputAt = 999;
+  const probe = vi.fn(async (input: { beforePaste: () => void }) => {
+    input.beforePaste(); await session.ptyProcess.write('td01234567'); await gate; session.lastOutputAt = 999;
     return { status: 'ready', echoOnly: true };
   });
   const context = vm.createContext({
@@ -25,8 +25,9 @@ function route() {
     router: { post: (_path: string, callback: typeof handler) => { handler = callback; } },
     resolveStableFederationSessionId: () => 'front', globalSessionState: { sessions: [record] },
     terminalSessions: new Map([['back', session]]), terminalInputGuard: () => () => {},
-    collaborationRouting: { get: () => null }, canDeliverPromptToAgent: () => true,
-    probeTerminalReadiness: probe, broadcastEvent: vi.fn(), buildBracketedPasteBytes: (text: string) => text,
+    collaborationRouting: { get: () => ({}) }, canDeliverPromptToAgent: () => true,
+    probeTmuxReadiness: probe, broadcastEvent: vi.fn(), runTmux: vi.fn(), runTmuxStdin: vi.fn(),
+    inspectCollaborationTmux: async () => ({ state: 'ready', pane: { agentSlug: 'fixture', isShell: false } }),
   });
   vm.runInContext(ts.transpileModule(statements.map(node => node.getText(ast)).join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
   const request = async (backendSessionId = 'back', entryId?: string) => {

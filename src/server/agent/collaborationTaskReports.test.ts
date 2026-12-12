@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { storedFixtureText } from '../../../tests/helpers/storedState.js';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -35,7 +36,7 @@ it('preserves a bounded original summary and exact report time without writing r
   expect(collaborationTaskBlockers(summary)).toHaveLength(1);
   expect(collaborationTaskBlockers(summary)[0].summary).toBe(collaborationTaskBlockers(full)[0].summary);
   expect(store.get(task.id)?.attempts[0].report?.content).toBe(content);
-  const persisted = readFileSync(join(directory, 'tasks.json'), 'utf8');
+  const persisted = storedFixtureText(join(directory, 'tasks.json'));
   expect(persisted).not.toContain('automationIssueSource');
   expect(store.get(task.id)?.attempts[0].report?.summary).toBeUndefined();
 });

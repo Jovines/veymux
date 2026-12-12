@@ -1,6 +1,6 @@
 /** Application flow control inside Noise. Old peers retain one chunk in flight. */
 export const TRANSFER_CHUNK_BYTES = 64 * 1024;
-export const MAX_TRANSFER_WINDOW = 8;
+export const MAX_TRANSFER_WINDOW = 16;
 
 export function transferWindow(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1

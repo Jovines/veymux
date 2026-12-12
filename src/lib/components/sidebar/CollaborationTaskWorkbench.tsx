@@ -170,10 +170,22 @@ export function CollaborationTaskWorkbench({ group, sessions: sessionFacts, acti
       .catch(e => { if (!cancelled) setLoadError(e instanceof Error ? e.message : '任务详情加载失败'); });
     return () => { cancelled = true; };
   }, [active, selectedSummary?.id, selectedSummary?.revision, detail?.id, detail?.revision, refreshVersion]);
-  const refresh = async () => {
+  const listRevisionRef = useRef<string | undefined>(undefined);
+  const refresh = async (force = false) => {
     if (polling.current) return;
     polling.current = true;
-    try { const result = await listCollaborationTasks(group.id); if (alive.current) { setTasks(result.tasks); setLoaded(true); setLoadError(null); setRefreshVersion(version => version + 1); } }
+    try {
+      const result = await listCollaborationTasks(group.id, undefined, force ? undefined : listRevisionRef.current);
+      if (alive.current) {
+        if (typeof result.revision === 'string') listRevisionRef.current = result.revision;
+        if (!result.unchanged && Array.isArray(result.tasks)) {
+          setTasks(result.tasks);
+          setRefreshVersion(version => version + 1);
+        }
+        setLoaded(true);
+        setLoadError(null);
+      }
+    }
     catch (e) { if (alive.current) setLoadError(e instanceof Error ? e.message : '任务加载失败'); }
     finally { polling.current = false; }
   };

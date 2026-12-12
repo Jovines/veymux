@@ -1,3 +1,4 @@
+import { spySqliteCommits } from '../../../tests/helpers/sqliteCommits.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -61,7 +62,7 @@ it('failed deletion keeps the previous live record and history in memory and on 
   const store = new CollaborationStore(file);
   const group = store.save({ name: 'Local', sessionIds: ['a', 'b'] });
   store.send({ groupId: group.id, fromSessionId: 'a', toSessionIds: ['b'], kind: 'message', content: 'preserve' });
-  vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw Error('disk unavailable'); });
+  spySqliteCommits().mockImplementationOnce(() => { throw Error('disk unavailable'); });
   expect(() => store.remove(group.id)).toThrow('disk unavailable');
   expect(store.list()).toEqual([group]);
   expect(store.listMessages(group.id)).toHaveLength(1);

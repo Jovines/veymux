@@ -1,3 +1,4 @@
+import { spySqliteCommits } from '../../../tests/helpers/sqliteCommits.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,7 +33,7 @@ describe('authoritative collaboration routing', () => {
     const store = new CollaborationRoutingStore(file);
     store.bind(binding);
     expect(() => store.bind({ ...binding, sessionId: 'other' })).toThrow('BACKEND_ALREADY_BOUND');
-    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk full'); });
+    spySqliteCommits().mockImplementationOnce(() => { throw new Error('disk full'); });
     expect(() => store.bind({ ...binding, backendSessionId: 'next' })).toThrow('disk full');
     expect(store.get('peer')?.backendSessionId).toBe('backend');
     expect(new CollaborationRoutingStore(file).get('peer')?.backendSessionId).toBe('backend');
@@ -57,7 +58,7 @@ describe('authoritative collaboration routing', () => {
     fs.writeFileSync(file, '{bad');
     const store = new CollaborationRoutingStore(file);
     expect(() => store.bind(binding)).toThrow('COLLABORATION_ROUTING_STORE_UNREADABLE');
-    expect(fs.readFileSync(file, 'utf8')).toBe('{bad');
+    expect(fs.readFileSync(file,'utf8')).toBe('{bad');
   });
 
   it('pins a unique native session and ignores subsequent active pane changes', () => {

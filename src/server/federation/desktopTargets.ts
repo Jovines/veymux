@@ -12,6 +12,8 @@ function origin(value: unknown): string | undefined {
     return url.origin;
   } catch { return; }
 }
+const desktopTargetCache = new Map<string, { mtimeMs: number; size: number; targets: DirectTargetConfig[] }>();
+
 /** Read only this OS user's Desktop directory. The local service must itself
  * have been pinned there before its administrator can discover other entries.
  * This supplies addresses, never the Desktop client's device authorization.
@@ -19,13 +21,22 @@ function origin(value: unknown): string | undefined {
 export function desktopDirectTargets(file: string, localServiceId: string): DirectTargetConfig[] {
   if (!localServiceId) return [];
   try {
-    if (statSync(file).size > 1024 * 1024) return [];
+    const stat = statSync(file);
+    if (stat.size > 1024 * 1024) return [];
+    const cacheKey = `${file}\0${localServiceId}`;
+    const cached = desktopTargetCache.get(cacheKey);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      return cached.targets;
+    }
     const data = JSON.parse(readFileSync(file, 'utf8'));
     if (data?.version !== 1 || !Array.isArray(data.connections) || data.connections.length > 256) return [];
     const removedKeys = data.removedKeys;
     const removed = new Set(Array.isArray(removedKeys) ? removedKeys : []);
     const connections = data.connections.filter((item: Record<string, unknown> | null) => item && ![item.id, item.targetPeerId, item.serviceOrigin || item.url].some(key => removed.has(key)));
-    if (!connections.some((item: Record<string, unknown>) => item.targetPeerId === localServiceId)) return [];
+    if (!connections.some((item: Record<string, unknown>) => item.targetPeerId === localServiceId)) {
+      desktopTargetCache.set(cacheKey, { mtimeMs: stat.mtimeMs, size: stat.size, targets: [] });
+      return [];
+    }
     const targets = new Map<string, DirectTargetConfig>();
     for (const item of connections) {
       if (!peer(item.targetPeerId) || item.targetPeerId === localServiceId) continue;
@@ -42,7 +53,9 @@ export function desktopDirectTargets(file: string, localServiceId: string): Dire
       }
       if (targets.size >= 64) break;
     }
-    return [...targets.values()];
+    const result = [...targets.values()];
+    desktopTargetCache.set(cacheKey, { mtimeMs: stat.mtimeMs, size: stat.size, targets: result });
+    return result;
   } catch { return []; }
 }
 

@@ -42,6 +42,7 @@ export function importIdentity(serialized: string): Identity {
 /** Bounded bridge, not a cryptographic record layer. */
 class ByteQueue implements AsyncIterable<Uint8Array> {
   private chunks: Uint8Array[] = []
+  private head = 0
   private size = 0
   private ended = false
   private error?: Error
@@ -50,7 +51,9 @@ class ByteQueue implements AsyncIterable<Uint8Array> {
   push(bytes: Uint8Array): void {
     if (this.ended) throw this.error ?? new Error('Byte stream closed')
     if (this.size + bytes.byteLength > MAX_BUFFER_BYTES) throw new Error('Secure stream buffer limit exceeded')
-    this.chunks.push(bytes.slice())
+    const copy = new Uint8Array(bytes.byteLength)
+    copy.set(bytes)
+    this.chunks.push(copy)
     this.size += bytes.byteLength
     this.wake?.()
   }
@@ -58,8 +61,15 @@ class ByteQueue implements AsyncIterable<Uint8Array> {
   async *[Symbol.asyncIterator](): AsyncGenerator<Uint8Array> {
     while (true) {
       if (this.error) throw this.error
-      const chunk = this.chunks.shift()
-      if (chunk) {
+      if (this.head < this.chunks.length) {
+        const chunk = this.chunks[this.head++]
+        if (this.head === this.chunks.length) {
+          this.chunks.length = 0
+          this.head = 0
+        } else if (this.head >= 64 && this.head * 2 >= this.chunks.length) {
+          this.chunks = this.chunks.slice(this.head)
+          this.head = 0
+        }
         this.size -= chunk.byteLength
         yield chunk
         this.consumed()
@@ -148,7 +158,11 @@ export async function secureConnection(options: SecureConnectionOptions): Promis
   const abort = () => { handshake.abort(signal?.reason); transport.abort(asError(signal?.reason)) }
   signal?.addEventListener('abort', abort, { once: true })
   transport.addEventListener('close', () => signal?.removeEventListener('abort', abort), { once: true })
-  const encrypter = noise({ crypto: pureJsCrypto, prologueBytes: new TextEncoder().encode(SECURE_PROTOCOL) })({
+  const isNodeRuntime = typeof process !== 'undefined' && typeof process.versions?.node === 'string'
+  const encrypter = noise({
+    ...(isNodeRuntime ? {} : { crypto: pureJsCrypto }),
+    prologueBytes: new TextEncoder().encode(SECURE_PROTOCOL),
+  })({
     privateKey: identity.privateKey,
     peerId: peerIdFromPublicKey(identity.privateKey.publicKey),
     logger: { forComponent: () => silentLogger },

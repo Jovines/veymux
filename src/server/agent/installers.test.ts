@@ -4,6 +4,9 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   KIMI_HOOK_EVENTS,
+  antigravityHooksInstall,
+  antigravityHooksState,
+  antigravityHooksUninstall,
   codexHookRegistryState,
   hooksState,
   installHooks,
@@ -229,5 +232,52 @@ describe('plugin JSON hook-map installer', () => {
     expect(pluginHooksState('fake-agent', file, mappings)).toBe('installed');
     installPluginHooks('fake-agent', file, mappings);
     expect(fs.readFileSync(file, 'utf8')).toBe(installed);
+  });
+});
+
+describe('Antigravity hooks installer', () => {
+  let dir: string;
+  let file: string;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'veymux-agy-hooks-'));
+    file = path.join(dir, 'hooks.json');
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('installs under the veymux hook key, preserves user hooks, and uninstalls cleanly', () => {
+    const userHook = { Stop: [{ type: 'command', command: './custom-stop.sh' }] };
+    fs.writeFileSync(file, JSON.stringify({ 'user-guard': userHook }, null, 2));
+
+    expect(antigravityHooksState(file)).toBe('not-installed');
+    antigravityHooksInstall(file);
+    expect(antigravityHooksState(file)).toBe('installed');
+
+    const installed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(installed['user-guard']).toEqual(userHook);
+    expect(installed.veymux.SessionStart[0].command).toContain('agent-hook antigravity session-start');
+    expect(installed.veymux.PreInvocation[0].command).toContain('agent-hook antigravity prompt-submit');
+    expect(installed.veymux.PostToolUse[0]).toMatchObject({ matcher: '*' });
+    expect(installed.veymux.PostToolUse[0].hooks[0].command).toContain('agent-hook antigravity tool-complete');
+    expect(installed.veymux.Stop[0].command).toContain('agent-hook antigravity stop');
+
+    // Idempotent
+    const snapshot = fs.readFileSync(file, 'utf8');
+    antigravityHooksInstall(file);
+    expect(fs.readFileSync(file, 'utf8')).toBe(snapshot);
+
+    // Uninstall removes only veymux
+    expect(antigravityHooksUninstall(file)).toBe('Removed');
+    expect(antigravityHooksState(file)).toBe('not-installed');
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ 'user-guard': userHook });
+  });
+
+  it('refuses to overwrite a user-authored veymux entry without our marker', () => {
+    fs.writeFileSync(file, JSON.stringify({ veymux: { Stop: [{ type: 'command', command: './my-script.sh' }] } }));
+    expect(antigravityHooksState(file)).toBe('not-installed');
+    expect(() => antigravityHooksInstall(file)).toThrow(/user-authored/);
   });
 });

@@ -1,6 +1,6 @@
 import { GripVertical, Share2, Terminal } from 'lucide-react';
 import { useTerminalStore } from '../stores/useTerminalStore';
-import { sessionOption, useSessionDirectory, useSessionDirectoryStore } from '../stores/useSessionDirectory';
+import { sessionOption, useSessionDirectoryStore } from '../stores/useSessionDirectory';
 import type { TerminalSessionInfo } from './MultiTerminalView';
 import { SessionModeSwitch } from './chat/SessionModeSwitch';
 import { SidebarVisibilityButton } from './sidebar/SidebarVisibilityButton';
@@ -15,11 +15,13 @@ export function SplitPaneTitle({ session, active, onActivate, onToggleLeftSideba
   rightSidebarOpen?: boolean;
   onShareWorkspace?: () => void;
 }) {
-  const directory = useSessionDirectory();
+  const directoryRecord = useSessionDirectoryStore(state => state.records.find(record => record.sessionId === session.id));
   const shellNames = useSessionDirectoryStore(state => state.shellNames);
-  const fallbackTitle = useTerminalStore(store => sessionOption({ ...session,
-    sessionId: session.id, lastActivity: 0 }, store.sessions.get(session.id), shellNames).displayName);
-  const title = directory.find(record => record.sessionId === session.id)?.displayName ?? fallbackTitle;
+  const title = useTerminalStore(store => sessionOption(
+    directoryRecord ?? { ...session, sessionId: session.id, lastActivity: 0 },
+    store.sessions.get(session.id),
+    shellNames,
+  ).displayName);
 
   return (
     <div data-pane-titlebar="true" className="swiper-no-swiping flex h-6 min-h-6 shrink-0 items-center border-b border-border app-chrome-bg text-foreground">

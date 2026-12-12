@@ -107,7 +107,7 @@ function createEmptySessionState(sessionId: string): TerminalSessionState {
     sessionId,
     directory: '',
     terminalSessionId: null,
-    mode: 'shell',
+    mode: 'tmux',
     tmuxSessionName: null,
     activeProgram: null,
     activeProgramRaw: null,
@@ -143,15 +143,27 @@ function createEmptySessionState(sessionId: string): TerminalSessionState {
 // so that on page refresh the sidebar shows the real title immediately instead of
 // the default session name, before the WebSocket reconnects and delivers the live title.
 const SHELL_TITLE_CACHE_KEY = 'veymux-shell-titles-v1';
+let shellTitleCacheRaw: string | null | undefined;
+let shellTitleCache: Record<string, string> = {};
 
 function readCachedShellTitles(): Record<string, string> {
   if (typeof window === 'undefined') return {};
   try {
     const raw = localStorage.getItem(SHELL_TITLE_CACHE_KEY);
-    if (!raw) return {};
+    if (raw === shellTitleCacheRaw) return shellTitleCache;
+    shellTitleCacheRaw = raw;
+    if (!raw) {
+      shellTitleCache = {};
+      return shellTitleCache;
+    }
     const parsed = JSON.parse(raw);
-    return typeof parsed === 'object' && parsed !== null ? parsed : {};
-  } catch { return {}; }
+    shellTitleCache = typeof parsed === 'object' && parsed !== null ? parsed : {};
+    return shellTitleCache;
+  } catch {
+    shellTitleCacheRaw = undefined;
+    shellTitleCache = {};
+    return shellTitleCache;
+  }
 }
 
 /** Public API for sidebar fallback: reads the cached shell title synchronously. */
@@ -163,12 +175,17 @@ function writeCachedShellTitle(sessionId: string, title: string | null): void {
   if (typeof window === 'undefined') return;
   try {
     const titles = readCachedShellTitles();
-    if (title) {
-      titles[sessionId] = title;
+    const prev = titles[sessionId] ?? null;
+    const next = title || null;
+    if (prev === next) return;
+    if (next) {
+      titles[sessionId] = next;
     } else {
       delete titles[sessionId];
     }
-    localStorage.setItem(SHELL_TITLE_CACHE_KEY, JSON.stringify(titles));
+    const serialized = JSON.stringify(titles);
+    localStorage.setItem(SHELL_TITLE_CACHE_KEY, serialized);
+    shellTitleCacheRaw = serialized;
   } catch { /* ignore */ }
 }
 
@@ -176,8 +193,11 @@ function removeCachedShellTitle(sessionId: string): void {
   if (typeof window === 'undefined') return;
   try {
     const titles = readCachedShellTitles();
+    if (!(sessionId in titles)) return;
     delete titles[sessionId];
-    localStorage.setItem(SHELL_TITLE_CACHE_KEY, JSON.stringify(titles));
+    const serialized = JSON.stringify(titles);
+    localStorage.setItem(SHELL_TITLE_CACHE_KEY, serialized);
+    shellTitleCacheRaw = serialized;
   } catch { /* ignore */ }
 }
 
@@ -185,27 +205,45 @@ function removeCachedShellTitle(sessionId: string): void {
 // Agent identity localStorage cache: persists the last-known agent identity per
 // session so the sidebar icon (AgentBrandAvatar) renders immediately on page refresh.
 const AGENT_CACHE_KEY = 'veymux-agent-cache-v1';
+let agentCacheRaw: string | null | undefined;
+let agentCache: Record<string, import('../terminal/types').AgentIdentity> = {};
 
 function readCachedAgents(): Record<string, import('../terminal/types').AgentIdentity> {
   if (typeof window === 'undefined') return {};
   try {
     const raw = localStorage.getItem(AGENT_CACHE_KEY);
-    if (!raw) return {};
+    if (raw === agentCacheRaw) return agentCache;
+    agentCacheRaw = raw;
+    if (!raw) {
+      agentCache = {};
+      return agentCache;
+    }
     const parsed = JSON.parse(raw);
-    return typeof parsed === 'object' && parsed !== null ? parsed : {};
-  } catch { return {}; }
+    agentCache = typeof parsed === 'object' && parsed !== null ? parsed : {};
+    return agentCache;
+  } catch {
+    agentCacheRaw = undefined;
+    agentCache = {};
+    return agentCache;
+  }
 }
 
 function writeCachedAgent(sessionId: string, agent: import('../terminal/types').AgentIdentity | null): void {
   if (typeof window === 'undefined') return;
   try {
     const agents = readCachedAgents();
+    const prev = agents[sessionId] ?? null;
+    if (prev === agent || (prev && agent && JSON.stringify(prev) === JSON.stringify(agent))) {
+      return;
+    }
     if (agent) {
       agents[sessionId] = agent;
     } else {
       delete agents[sessionId];
     }
-    localStorage.setItem(AGENT_CACHE_KEY, JSON.stringify(agents));
+    const serialized = JSON.stringify(agents);
+    localStorage.setItem(AGENT_CACHE_KEY, serialized);
+    agentCacheRaw = serialized;
   } catch { /* ignore */ }
 }
 
@@ -213,12 +251,17 @@ function removeCachedAgent(sessionId: string): void {
   if (typeof window === 'undefined') return;
   try {
     const agents = readCachedAgents();
+    if (!(sessionId in agents)) return;
     delete agents[sessionId];
-    localStorage.setItem(AGENT_CACHE_KEY, JSON.stringify(agents));
+    const serialized = JSON.stringify(agents);
+    localStorage.setItem(AGENT_CACHE_KEY, serialized);
+    agentCacheRaw = serialized;
   } catch { /* ignore */ }
 }
 
 function clearAllCachedAgents(): void {
+  agentCache = {};
+  agentCacheRaw = null;
   if (typeof window === 'undefined') return;
   try {
     localStorage.removeItem(AGENT_CACHE_KEY);
@@ -231,10 +274,38 @@ export function getCachedAgentIdentity(sessionId: string): import('../terminal/t
 }
 
 function clearAllCachedShellTitles(): void {
+  shellTitleCache = {};
+  shellTitleCacheRaw = null;
   if (typeof window === 'undefined') return;
   try {
     localStorage.removeItem(SHELL_TITLE_CACHE_KEY);
   } catch { /* ignore */ }
+}
+
+type TerminalOutputListener = (chunks: TerminalChunk[]) => void;
+const terminalOutputListeners = new Map<string, Set<TerminalOutputListener>>();
+
+export function subscribeTerminalOutput(sessionId: string, listener: TerminalOutputListener): () => void {
+  let set = terminalOutputListeners.get(sessionId);
+  if (!set) {
+    set = new Set();
+    terminalOutputListeners.set(sessionId, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = terminalOutputListeners.get(sessionId);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) terminalOutputListeners.delete(sessionId);
+  };
+}
+
+function notifyTerminalOutput(sessionId: string, chunks: TerminalChunk[]): void {
+  const listeners = terminalOutputListeners.get(sessionId);
+  if (!listeners || listeners.size === 0) return;
+  for (const listener of listeners) {
+    try { listener(chunks); } catch { /* ignore listener errors */ }
+  }
 }
 
 export const useTerminalStore = create<TerminalStore>((set, get) => {
@@ -250,11 +321,52 @@ export const useTerminalStore = create<TerminalStore>((set, get) => {
     outputAtBySession: ReadonlyMap<string, number>,
   ): Map<string, number> => {
     const lastChunkIds = new Map<string, number>();
+    const sessionIds = new Set([...batches.keys(), ...outputAtBySession.keys()]);
+    const currentState = get();
+    let canBypassReact = sessionIds.size > 0;
+    for (const sessionId of sessionIds) {
+      const existing = currentState.sessions.get(sessionId);
+      const hasChunks = (batches.get(sessionId)?.length ?? 0) > 0;
+      if (!existing || (hasChunks && !terminalOutputListeners.has(sessionId))) {
+        canBypassReact = false;
+        break;
+      }
+    }
+    if (canBypassReact) {
+      const now = Date.now();
+      let nextChunkId = currentState.nextChunkId;
+      for (const sessionId of sessionIds) {
+        const chunks = batches.get(sessionId) ?? [];
+        const existing = currentState.sessions.get(sessionId)!;
+        let bufferLength = existing.bufferLength;
+        for (const data of chunks) {
+          const id = nextChunkId++;
+          existing.bufferChunks.push({ id, data });
+          lastChunkIds.set(sessionId, id);
+          bufferLength += data.length;
+        }
+        while (chunks.length > 0 && existing.mode !== 'tmux' && bufferLength > TERMINAL_BUFFER_LIMIT && existing.bufferChunks.length > 1) {
+          const removed = existing.bufferChunks.shift();
+          if (!removed) break;
+          bufferLength -= removed.data.length;
+        }
+        existing.bufferLength = bufferLength;
+        existing.lastOutputAt = outputAtBySession.get(sessionId) ?? existing.lastOutputAt;
+        existing.updatedAt = now;
+        if (chunks.length > 0) {
+          notifyTerminalOutput(sessionId, existing.bufferChunks);
+        }
+      }
+      currentState.nextChunkId = nextChunkId;
+      return lastChunkIds;
+    }
+
+    const updatedSessions: Array<[string, TerminalChunk[]]> = [];
     set((state) => {
       const newSessions = new Map(state.sessions);
       let nextChunkId = state.nextChunkId;
       const now = Date.now();
-      for (const sessionId of new Set([...batches.keys(), ...outputAtBySession.keys()])) {
+      for (const sessionId of sessionIds) {
         const chunks = batches.get(sessionId) ?? [];
         const existing = newSessions.get(sessionId) ?? createEmptySessionState(sessionId);
         const bufferChunks: TerminalChunk[] = chunks.length > 0
@@ -284,9 +396,13 @@ export const useTerminalStore = create<TerminalStore>((set, get) => {
           lastOutputAt: outputAtBySession.get(sessionId) ?? existing.lastOutputAt,
           updatedAt: now,
         });
+        if (chunks.length > 0) updatedSessions.push([sessionId, bufferChunks]);
       }
       return { sessions: newSessions, nextChunkId };
     });
+    for (const [sessionId, chunks] of updatedSessions) {
+      notifyTerminalOutput(sessionId, chunks);
+    }
     return lastChunkIds;
   };
 
@@ -460,11 +576,12 @@ export const useTerminalStore = create<TerminalStore>((set, get) => {
 
   setSessionGitStatus: (sessionId: string, gitStatus) => {
     set((state) => {
-      const newSessions = new Map(state.sessions);
-      const existing = newSessions.get(sessionId);
+      const existing = state.sessions.get(sessionId);
       if (!existing) return state;
+      if (existing.gitStatus === gitStatus) return state;
       const same = JSON.stringify(existing.gitStatus) === JSON.stringify(gitStatus);
       if (same) return state;
+      const newSessions = new Map(state.sessions);
       newSessions.set(sessionId, { ...existing, gitStatus, updatedAt: Date.now() });
       return { sessions: newSessions };
     });
@@ -472,9 +589,9 @@ export const useTerminalStore = create<TerminalStore>((set, get) => {
 
   setSessionCopyMode: (sessionId: string, inCopyMode: boolean) => {
     set((state) => {
-      const newSessions = new Map(state.sessions);
-      const existing = newSessions.get(sessionId);
+      const existing = state.sessions.get(sessionId);
       if (!existing || existing.inCopyMode === inCopyMode) return state;
+      const newSessions = new Map(state.sessions);
       newSessions.set(sessionId, { ...existing, inCopyMode, updatedAt: Date.now() });
       return { sessions: newSessions };
     });
@@ -792,12 +909,21 @@ export const useTerminalStore = create<TerminalStore>((set, get) => {
   },
 
   releaseWrittenTmuxOutput: (sessionId: string, throughChunkId: number) => {
+    const existing = get().sessions.get(sessionId);
+    if (existing?.mode !== 'tmux' || !existing.bufferChunks.some(chunk => chunk.id <= throughChunkId)) return;
+    if (terminalOutputListeners.has(sessionId)) {
+      const kept = existing.bufferChunks.filter(chunk => chunk.id > throughChunkId);
+      existing.bufferChunks.length = 0;
+      for (const item of kept) existing.bufferChunks.push(item);
+      existing.bufferLength = kept.reduce((total, chunk) => total + chunk.data.length, 0);
+      return;
+    }
     set((state) => {
-      const existing = state.sessions.get(sessionId);
-      if (existing?.mode !== 'tmux' || !existing.bufferChunks.some(chunk => chunk.id <= throughChunkId)) return state;
-      const bufferChunks = existing.bufferChunks.filter(chunk => chunk.id > throughChunkId);
+      const current = state.sessions.get(sessionId);
+      if (current?.mode !== 'tmux' || !current.bufferChunks.some(chunk => chunk.id <= throughChunkId)) return state;
+      const bufferChunks = current.bufferChunks.filter(chunk => chunk.id > throughChunkId);
       const sessions = new Map(state.sessions);
-      sessions.set(sessionId, { ...existing, bufferChunks,
+      sessions.set(sessionId, { ...current, bufferChunks,
         bufferLength: bufferChunks.reduce((total, chunk) => total + chunk.data.length, 0) });
       return { sessions };
     });

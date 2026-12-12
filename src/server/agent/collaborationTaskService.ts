@@ -18,6 +18,7 @@ export class CollaborationTaskService {
   private preparing = new Map<string, Promise<void>>();
   constructor(private tasks: CollaborationTaskStore, private messages: CollaborationStore,
     private peers: CollaborationService, private deliver: (sessionId: string) => void, private prepareWorker?: PrepareTaskWorker) {}
+  get version(): number { return this.tasks.version; }
   private get self() { return this.peers.descriptor().serviceId; }
   private group(groupId: string, actor: TaskMember | null, peer?: CollaborationNode) {
     const group = this.messages.getGroup(groupId);

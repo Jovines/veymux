@@ -1,10 +1,41 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { useSessionViewMode } from './sessionViewMode';
+import { readSessionViewMode, useSessionViewMode } from './sessionViewMode';
+import { useSessionDirectoryStore } from '../../stores/useSessionDirectory';
 const connection = vi.hoisted(() => ({ client: { closed: false } }));
 vi.mock('../../federation/browserIntegration', () => ({ currentSecureClient: () => connection.client, savedConnection: () => undefined }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
+afterEach(() => { cleanup(); useSessionDirectoryStore.getState().replace([]); vi.unstubAllGlobals(); localStorage.clear(); });
+it('opens the inventory mode before a delayed preference read without writing a preference', async () => {
+  let finish!: (value: Response) => void;
+  const fetch = vi.fn(() => new Promise<Response>(resolve => { finish = resolve; }));
+  vi.stubGlobal('fetch', fetch);
+  useSessionDirectoryStore.getState().replace([{ sessionId: 'inventory-chat', name: 'Session', lastActivity: 1, viewMode: 'chat' }]);
+  localStorage.setItem(`veymux:session-view:${location.origin}:inventory-chat`, 'terminal');
+  expect(readSessionViewMode('inventory-chat')).toBe('chat');
+  const view = renderHook(() => useSessionViewMode('inventory-chat'));
+  expect(view.result.current[0]).toBe('chat');
+  expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/terminal/inventory-chat/view-mode');
+  await act(async () => finish(Response.json({ mode: 'terminal', updatedAt: 2 })));
+  expect(view.result.current[0]).toBe('terminal');
+});
+it('uses arriving inventory while disconnected but preserves a newer local choice', async () => {
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})));
+  const view = renderHook(() => useSessionViewMode('arriving-inventory'));
+  expect(view.result.current[0]).toBe('terminal');
+  const records = [{ sessionId: 'arriving-inventory', name: 'Session', lastActivity: 1, viewMode: 'chat' as const }];
+  act(() => useSessionDirectoryStore.getState().replace(records));
+  expect(view.result.current[0]).toBe('chat');
+  act(() => view.result.current[1]('terminal'));
+  act(() => useSessionDirectoryStore.getState().replace([...records]));
+  expect(view.result.current[0]).toBe('terminal');
+});
+it('keeps an explicitly requested shared layout ahead of the directory fallback', () => {
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})));
+  useSessionDirectoryStore.getState().replace([{ sessionId: 'shared-default', name: 'Session', lastActivity: 1, viewMode: 'terminal' }]);
+  const view = renderHook(() => useSessionViewMode('shared-default', true, 'chat', true));
+  expect(view.result.current[0]).toBe('chat');
+});
 it('loads server state, follows another client, and restores the persisted mode after remount', async () => {
   let mode = 'chat';
   vi.stubGlobal('fetch', vi.fn(async (_url, init?: RequestInit) => { if (init?.method === 'PUT') mode = JSON.parse(String(init.body)).mode; return Response.json({ mode, updatedAt: 1 }); }));

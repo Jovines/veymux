@@ -1,3 +1,4 @@
+import { readSqliteValue, writeSqliteValue } from '../utils/sqliteValue.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getSessionPresentation } from '../utils/sessionDisplayName.js';
@@ -45,6 +46,7 @@ export class SessionSearchStore {
   private metadataMustPersist = false;
   private lastMetadataWriteAt = 0;
   private lastBudgetMaintenanceAt = 0;
+  private dirEnsured = false;
 
   constructor(private readonly directory: string, private readonly limits: {
     maxTotalBytes?: number;
@@ -61,7 +63,14 @@ export class SessionSearchStore {
     this.metadata.set(metadata.sessionId, { ...metadata, updatedAt: Date.now() });
     this.metadataDirty = true;
     this.metadataMustPersist ||= this.metadataChanged(previous, metadata);
-    if (text.trim()) this.pending.set(metadata.sessionId, [...(this.pending.get(metadata.sessionId) ?? []), text]);
+    if (text.trim()) {
+      let queue = this.pending.get(metadata.sessionId);
+      if (!queue) {
+        queue = [];
+        this.pending.set(metadata.sessionId, queue);
+      }
+      queue.push(text);
+    }
     if (!this.flushTimer) this.flushTimer = setTimeout(() => this.flush(), 750);
   }
 
@@ -102,11 +111,48 @@ export class SessionSearchStore {
     return results.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, Math.max(1, Math.min(limit, 5000)));
   }
 
+  async searchAsync(query: string, limit = 30, signal?: AbortSignal): Promise<SessionSearchResult[]> {
+    this.flush();
+    const needle = query.trim().toLocaleLowerCase();
+    const cappedLimit = Math.max(1, Math.min(limit, 5000));
+    if (!needle) {
+      return [...this.metadata.values()]
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, cappedLimit)
+        .map(metadata => ({ ...metadata, snippet: '', matchCount: 0 }));
+    }
+    const entries = [...this.metadata.values()];
+    const results: SessionSearchResult[] = [];
+    let cursor = 0;
+    const concurrency = Math.min(8, entries.length);
+    await Promise.all(Array.from({ length: concurrency }, async () => {
+      while (cursor < entries.length) {
+        if (signal?.aborted) return;
+        const metadata = entries[cursor++]!;
+        const text = await this.readLogAsync(metadata.sessionId);
+        if (signal?.aborted) return;
+        const searchable = `${metadata.title}\n${metadata.cwd}\n${metadata.agentSlug ?? ''}\n${metadata.sessionId}\n${metadata.agentNativeSessionId ?? ''}\n${text}`;
+        const lower = searchable.toLocaleLowerCase();
+        if (lower.indexOf(needle) < 0) continue;
+        let count = 0;
+        let pos = 0;
+        while ((pos = lower.indexOf(needle, pos)) >= 0 && count < 999) { count += 1; pos += needle.length; }
+        const outputMatch = text.toLocaleLowerCase().indexOf(needle);
+        const snippet = outputMatch < 0 ? '' : text.slice(Math.max(0, outputMatch - 100), outputMatch + needle.length + 180).replace(/\s+/g, ' ').trim();
+        results.push({ ...metadata, snippet, matchCount: count });
+      }
+    }));
+    return results.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, cappedLimit);
+  }
+
   flush(): void {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
     if (this.metadata.size === 0 && this.pending.size === 0 && !this.metadataDirty) return;
-    fs.mkdirSync(this.directory, { recursive: true });
+    if (!this.dirEnsured) {
+      fs.mkdirSync(this.directory, { recursive: true });
+      this.dirEnsured = true;
+    }
     for (const [sessionId, chunks] of this.pending) {
       const logPath = this.logPath(sessionId);
       const chunk = Buffer.from(chunks.join(''));
@@ -148,12 +194,15 @@ export class SessionSearchStore {
       changed = true;
     }
 
-    let files = this.listLogFiles();
-    for (const file of files) {
-      if (retained.has(file.sessionId)) continue;
+    const allFiles = this.listLogFiles();
+    const files: typeof allFiles = [];
+    for (const file of allFiles) {
+      if (retained.has(file.sessionId)) {
+        files.push(file);
+        continue;
+      }
       try { fs.rmSync(file.path, { force: true }); } catch { /* best effort */ }
     }
-    files = this.listLogFiles();
     let totalBytes = files.reduce((sum, file) => sum + file.size, 0);
     const removalOrder = [
       ...files.filter((file) => file.previous).sort((a, b) => a.mtimeMs - b.mtimeMs),
@@ -175,7 +224,7 @@ export class SessionSearchStore {
 
   private loadMetadata(): void {
     try {
-      const parsed = JSON.parse(fs.readFileSync(this.metadataPath(), 'utf8')) as { sessions?: SessionSearchMetadata[] };
+      const parsed = readSqliteValue<{ sessions?:SessionSearchMetadata[] }>(this.metadataPath()) ?? {};
       for (const item of parsed.sessions ?? []) {
         if (item && typeof item.sessionId === 'string') this.metadata.set(item.sessionId, { ...item, title: /^(?:tmux:|remote:|wt-)/i.test(item.title)
           ? getSessionPresentation({ name: item.title, cwd: item.cwd }).displayName : item.title,
@@ -192,6 +241,14 @@ export class SessionSearchStore {
     try { text += fs.readFileSync(this.previousLogPath(sessionId), 'utf8'); } catch { /* no previous segment */ }
     try { text += fs.readFileSync(this.logPath(sessionId), 'utf8'); } catch { /* no current segment */ }
     return text;
+  }
+
+  private async readLogAsync(sessionId: string): Promise<string> {
+    const [prev, curr] = await Promise.all([
+      fs.promises.readFile(this.previousLogPath(sessionId), 'utf8').catch(() => ''),
+      fs.promises.readFile(this.logPath(sessionId), 'utf8').catch(() => ''),
+    ]);
+    return prev + curr;
   }
 
   private fileSize(filePath: string): number {
@@ -212,10 +269,7 @@ export class SessionSearchStore {
   }
 
   private persistMetadata(): void {
-    fs.mkdirSync(this.directory, { recursive: true });
-    const temporaryPath = `${this.metadataPath()}.${process.pid}.tmp`;
-    fs.writeFileSync(temporaryPath, JSON.stringify({ version: 1, sessions: [...this.metadata.values()] }, null, 2), { mode: 0o600 });
-    fs.renameSync(temporaryPath, this.metadataPath());
+    writeSqliteValue(this.metadataPath(), { version:1, sessions:[...this.metadata.values()] });
     this.lastMetadataWriteAt = Date.now();
     this.metadataDirty = false;
     this.metadataMustPersist = false;

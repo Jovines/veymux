@@ -51,17 +51,16 @@ Veymux 在每次 CLI 启动时实际检查系统依赖，同一进程内复用�
 
 | 检查项 | 失败行为 |
 |--------|---------|
-| node-pty spawn | 自动从源码重编译 |
 | tmux 可用性 | 验证实际可执行文件；root/免密码 sudo 可自动安装，否则给出适合该系统的命令，不等待密码输入 |
 
 **适用场景：**
 - npm 安装通常会执行 postinstall；用户使用 `--ignore-scripts` 或安装策略跳过脚本时，首次 `veymux` 启动会补做检查。
-- 使用 `/bin/sh` 验证原生终端，不依赖 `$SHELL` 是否有效，也不要求精简 Linux 已安装 bash。原生终端无法修复时停止启动；缺 tmux 时保留 shell 模式。
+- tmux 不可用或版本不足时，提供安装或修复指引；不回退到其他终端模式。终端通过 control mode 连接，SQLite 使用Node 内置 SQLite，均无需 Node 原生插件编译。
 
 ### 初始化回归
 
 `npm run test:initialization` 运行系统工具 Mock、失败注入及隔离 HOME 的真实 CLI 测试。
-覆盖包管理器、sudo 权限、旧 marker、原生模块重建、CA/密钥/SAN 校验、证书失败保留、
+覆盖包管理器、sudo 权限、旧 marker、tmux 可用性、CA/密钥/SAN 校验、证书失败保留、
 自有证书、首次无界面启动及信任失败。不会修改系统信任库。
 
 `npm run test:initialization:real` 下载固定版本并校验 SHA-256 的官方 mkcert，

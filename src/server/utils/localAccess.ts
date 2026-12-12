@@ -85,7 +85,14 @@ function interfaceLabel(name: string): string {
   return name;
 }
 
+let cachedLanInterfaces: { expiresAt: number; value: LocalAccessInterfaceAddress[] } | null = null;
+const LAN_INTERFACES_CACHE_TTL_MS = 5_000;
+
 export function getLanIPv4Interfaces(): LocalAccessInterfaceAddress[] {
+  const now = Date.now();
+  if (cachedLanInterfaces && now < cachedLanInterfaces.expiresAt) {
+    return cachedLanInterfaces.value;
+  }
   const interfaces = os.networkInterfaces();
   const addresses: LocalAccessInterfaceAddress[] = [];
   for (const [name, entries] of Object.entries(interfaces)) {
@@ -96,11 +103,13 @@ export function getLanIPv4Interfaces(): LocalAccessInterfaceAddress[] {
     }
   }
   const seen = new Set<string>();
-  return addresses.filter((entry) => {
+  const unique = addresses.filter((entry) => {
     if (seen.has(entry.address)) return false;
     seen.add(entry.address);
     return true;
   });
+  cachedLanInterfaces = { expiresAt: now + LAN_INTERFACES_CACHE_TTL_MS, value: unique };
+  return unique;
 }
 
 export function getLanIPv4Addresses(): string[] {

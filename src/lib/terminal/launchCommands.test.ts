@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { deleteAgentCommand, getAgentLaunchCommand, isConfiguredAgentCommand, LEGACY_COMMANDS_KEY, readAgentCommandPresets, rememberAgentCommand, saveAgentCommand, selectAgentCommand } from './launchCommands';
+import { BUILTIN_NORMAL_PRESET_ID, BUILTIN_YOLO_PRESET_ID, deleteAgentCommand, getAgentLaunchCommand, isConfiguredAgentCommand, LEGACY_COMMANDS_KEY, readAgentCommandPresets, readDefaultAgentMode, rememberAgentCommand, saveAgentCommand, selectAgentCommand, setDefaultAgentMode } from './launchCommands';
 
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.restoreAllMocks());
@@ -71,4 +71,53 @@ it('keeps a committed deletion when writing the legacy compatibility mirror fail
   expect(() => deleteAgentCommand('claude', 'claude', preset.id)).not.toThrow();
   expect(getAgentLaunchCommand('claude', 'claude')).toBe('claude');
   expect(readAgentCommandPresets('claude', 'claude').presets).toEqual([]);
+});
+
+it('supports built-in YOLO mode selection, fallback, remember, and legacy migration', () => {
+  const yolo = 'claude --dangerously-skip-permissions';
+  selectAgentCommand('claude', 'claude', BUILTIN_YOLO_PRESET_ID, yolo);
+  expect(getAgentLaunchCommand('claude', 'claude', yolo)).toBe(yolo);
+  expect(readAgentCommandPresets('claude', 'claude', yolo).selectedId).toBe(BUILTIN_YOLO_PRESET_ID);
+  expect(readAgentCommandPresets('claude', 'claude', yolo).presets).toEqual([]);
+  // Falls back safely when yoloCommand is unavailable for an agent
+  expect(getAgentLaunchCommand('claude', 'claude')).toBe('claude');
+  expect(readAgentCommandPresets('claude', 'claude').selectedId).toBeNull();
+  // Switching back to normal mode
+  selectAgentCommand('claude', 'claude', null, yolo);
+  expect(getAgentLaunchCommand('claude', 'claude', yolo)).toBe('claude');
+  // Remembering the YOLO command selects the built-in preset instead of duplicating a custom preset
+  rememberAgentCommand('claude', 'claude', yolo, yolo);
+  expect(readAgentCommandPresets('claude', 'claude', yolo)).toEqual({ presets: [], selectedId: BUILTIN_YOLO_PRESET_ID });
+  // Refuses selecting YOLO when the agent has no YOLO command
+  expect(() => selectAgentCommand('pi', 'pi', BUILTIN_YOLO_PRESET_ID)).toThrow();
+  // Migrates a legacy command matching yoloCommand directly into the built-in YOLO selection
+  localStorage.clear();
+  localStorage.setItem(LEGACY_COMMANDS_KEY, JSON.stringify({ claude: yolo }));
+  expect(readAgentCommandPresets('claude', 'claude', yolo)).toEqual({ presets: [], selectedId: BUILTIN_YOLO_PRESET_ID });
+  expect(getAgentLaunchCommand('claude', 'claude', yolo)).toBe(yolo);
+});
+
+it('applies global default launch mode to all supporting Agents while preserving per-Agent overrides', () => {
+  const claudeYolo = 'claude --dangerously-skip-permissions';
+  const codexYolo = 'codex --dangerously-bypass-approvals-and-sandbox';
+  expect(readDefaultAgentMode()).toBe('normal');
+  expect(getAgentLaunchCommand('claude', 'claude', claudeYolo)).toBe('claude');
+  expect(getAgentLaunchCommand('codex', 'codex', codexYolo)).toBe('codex');
+
+  // Switching default mode to YOLO applies to all Agents with yoloCommand, not Agents without it
+  setDefaultAgentMode('yolo');
+  expect(readDefaultAgentMode()).toBe('yolo');
+  expect(getAgentLaunchCommand('claude', 'claude', claudeYolo)).toBe(claudeYolo);
+  expect(getAgentLaunchCommand('codex', 'codex', codexYolo)).toBe(codexYolo);
+  expect(getAgentLaunchCommand('pi', 'pi')).toBe('pi');
+
+  // An individual Agent can override back to Normal without changing the global default
+  selectAgentCommand('claude', 'claude', BUILTIN_NORMAL_PRESET_ID, claudeYolo);
+  expect(getAgentLaunchCommand('claude', 'claude', claudeYolo)).toBe('claude');
+  expect(getAgentLaunchCommand('codex', 'codex', codexYolo)).toBe(codexYolo);
+
+  // Switching default mode back to Normal clears the redundant normal override
+  setDefaultAgentMode('normal');
+  expect(readAgentCommandPresets('claude', 'claude', claudeYolo).selectedId).toBeNull();
+  expect(getAgentLaunchCommand('codex', 'codex', codexYolo)).toBe('codex');
 });

@@ -29,7 +29,7 @@ export default function CollaborationMainWorkspace({ groupId, activeSessionId, o
   const setDraft = useCollaborationNavigation(state => state.setDraft);
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(groupId);
   const refresh = useCallback(async () => {
-    try { const next = await listCollaborationGroups(); setDirectory(next); setLoadError(null); }
+    try { const next = await listCollaborationGroups({ maxAgeMs: 7500 }); setDirectory(next); setLoadError(null); }
     catch (e) { setLoadError(e instanceof Error ? e.message : '协作组加载失败'); }
   }, []);
   useEffect(() => {

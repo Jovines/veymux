@@ -1,3 +1,4 @@
+import { readSqliteValue, writeSqliteValue } from './sqliteValue.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -177,14 +178,14 @@ let lastRefreshStartedAt = 0;
 
 // Change audit explanations are auxiliary sidebar data. Keep the browser GET
 // path non-blocking: return the in-memory snapshot immediately and refresh the
-// on-disk JSON in the background. Do not move readFile/JSON.parse back into
+// SQLite state in the background. Do not move database reads back into
 // listChangeAuditRecords(); it shares the same Node process as Git bundle,
 // file tree and diff requests, so synchronous work here can stall the entire
 // Changes tab.
 
-function parseState(raw: string): PersistedChangeAuditState {
+function parseState(value: unknown): PersistedChangeAuditState {
   try {
-    const parsed = JSON.parse(raw) as Partial<PersistedChangeAuditState>;
+    const parsed = (value ?? {}) as Partial<PersistedChangeAuditState>;
     return {
       version: 1,
       records: Array.isArray(parsed.records) ? parsed.records.filter(isStoredRecord) : [],
@@ -198,9 +199,9 @@ function parseState(raw: string): PersistedChangeAuditState {
 
 function readStateForMutation(): PersistedChangeAuditState {
   try {
-    const stat = fs.statSync(STORE_PATH);
+    const stat = fs.statSync(fs.existsSync(`${STORE_PATH}.sqlite`) ? `${STORE_PATH}.sqlite` : STORE_PATH);
     if (stat.mtimeMs === cachedMtimeMs) return cachedState;
-    cachedState = parseState(fs.readFileSync(STORE_PATH, 'utf8'));
+    cachedState = parseState(readSqliteValue(STORE_PATH));
     cachedMtimeMs = stat.mtimeMs;
   } catch {
     cachedState = { version: 1, records: [] };
@@ -217,9 +218,9 @@ export function refreshChangeAuditCache(): void {
   reloadInFlight = true;
   void (async () => {
     try {
-      const stat = await fs.promises.stat(STORE_PATH);
+      const stat = await fs.promises.stat(fs.existsSync(`${STORE_PATH}.sqlite`) ? `${STORE_PATH}.sqlite` : STORE_PATH);
       if (stat.mtimeMs !== cachedMtimeMs) {
-        const raw = await fs.promises.readFile(STORE_PATH, 'utf8');
+        const raw = readSqliteValue(STORE_PATH);
         cachedState = parseState(raw);
         cachedMtimeMs = stat.mtimeMs;
       }
@@ -234,10 +235,10 @@ export function refreshChangeAuditCache(): void {
 
 function writeState(state: PersistedChangeAuditState): void {
   fs.mkdirSync(STATE_DIR, { recursive: true });
-  fs.writeFileSync(STORE_PATH, JSON.stringify(state, null, 2), { mode: 0o600 });
+  writeSqliteValue(STORE_PATH, state);
   cachedState = state;
   try {
-    cachedMtimeMs = fs.statSync(STORE_PATH).mtimeMs;
+    cachedMtimeMs = fs.statSync(fs.existsSync(`${STORE_PATH}.sqlite`) ? `${STORE_PATH}.sqlite` : STORE_PATH).mtimeMs;
   } catch {
     cachedMtimeMs = 0;
   }

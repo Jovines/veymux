@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, unlinkSync } from 'node:fs';
+import { storedFixtureText, storedFixturePath, readStoredFixture, writeStoredFixture } from '../../../tests/helpers/storedState.js';
+import { mkdtempSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -10,9 +11,9 @@ function fixture() { const directory = mkdtempSync(join(tmpdir(), 'veymux-login-
 it('restores encrypted credentials after a new process and binds them to computer, protocol, port and account', () => {
   const store = fixture(), profile = { ...defaultComputerPreferences().local, username: 'private-account' }, secret = 'unique-password-登录';
   store.save(profile, secret);
-  const saved = readFileSync(store.file, 'utf8');
+  const saved = storedFixtureText(store.file);
   expect(saved).not.toContain(secret); expect(saved).not.toContain(profile.username); expect(saved).not.toContain(profile.host);
-  expect(statSync(store.file).mode & 0o777).toBe(0o600); expect(statSync(store.keyFile).mode & 0o777).toBe(0o600);
+  expect(statSync(storedFixturePath(store.file)).mode & 0o777).toBe(0o600); expect(statSync(storedFixturePath(store.keyFile)).mode & 0o777).toBe(0o600);
   const restarted = new ComputerCredentialStore(join(store.file, '..'));
   expect(restarted.get(profile)).toBe(secret);
   expect(restarted.get({ ...profile, ignoreCert: true })).toBe(secret);
@@ -21,8 +22,8 @@ it('restores encrypted credentials after a new process and binds them to compute
 });
 it('rejects ciphertext tampering and refuses to replace a lost encryption key', () => {
   const store = fixture(), profile = defaultComputerPreferences().local; store.save(profile, 'private-secret');
-  const records = JSON.parse(readFileSync(store.file, 'utf8'));
+  const records = readStoredFixture(store.file);
   records[Object.keys(records)[0]].ciphertext = Buffer.from('tampered').toString('base64');
-  writeFileSync(store.file, JSON.stringify(records)); expect(() => store.get(profile)).toThrow();
+  writeStoredFixture(store.file,records); expect(() => store.get(profile)).toThrow();
   unlinkSync(store.keyFile); expect(() => store.save(profile, 'another-secret')).toThrow('KEY_MISSING');
 });

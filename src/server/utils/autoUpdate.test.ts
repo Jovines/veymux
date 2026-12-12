@@ -1,3 +1,4 @@
+import { writeStoredFixture, readStoredFixture } from '../../../tests/helpers/storedState.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -122,10 +123,10 @@ describe('VeymuxAutoUpdateManager', () => {
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'veymux-update-equal-state-'));
     try {
       const stateFilePath = path.join(temporary, 'update-state.json');
-      fs.writeFileSync(stateFilePath, JSON.stringify({
+      writeStoredFixture(stateFilePath,{
         status: 'error', currentVersion: '1.4.322', latestVersion: '1.4.322',
         source: 'official', checkedAt: Date.now(), error: 'stale failure',
-      }));
+      });
       const manager = new VeymuxAutoUpdateManager({
         currentVersion: '1.4.322', stateFilePath, broadcast: vi.fn(), requestRestart: vi.fn(),
         updateRunner: async () => { throw new Error('must not run during construction'); },
@@ -156,7 +157,7 @@ describe('VeymuxAutoUpdateManager', () => {
       const failed = await manager.checkNow();
       expect(failed).toMatchObject({ status: 'error', currentVersion: '1.4.321', latestVersion: '1.4.322', error: 'controlled npm install failure' });
       expect(hasPendingVeymuxUpdate(failed)).toBe(true);
-      expect(JSON.parse(fs.readFileSync(stateFilePath, 'utf8'))).toMatchObject({ status: 'error', latestVersion: '1.4.322' });
+      expect(readStoredFixture(stateFilePath)).toMatchObject({ status: 'error', latestVersion: '1.4.322' });
       expect(requestRestart).not.toHaveBeenCalled();
 
       failInstall = false;
@@ -179,7 +180,7 @@ describe('pending installation verification',()=>{
    fs.mkdirSync(path.dirname(moduleFile),{recursive:true});fs.writeFileSync(moduleFile,'');fs.writeFileSync(entry,'');
    const writeVersion=(version:string)=>fs.writeFileSync(path.join(packageRoot,'package.json'),JSON.stringify({name:'veymux',version}));writeVersion('1.4.318');
    const installation=resolveRunningVeymuxInstallation(pathToFileURL(moduleFile).href,entry);
-   const stateFilePath=path.join(temporary,'update-state.json');fs.writeFileSync(stateFilePath,JSON.stringify({status,currentVersion:'1.4.318',latestVersion:'1.4.319',source:'official'}));
+   const stateFilePath=path.join(temporary,'update-state.json');writeStoredFixture(stateFilePath,{status,currentVersion:'1.4.318',latestVersion:'1.4.319',source:'official'});
    const restart=vi.fn(),broadcast=vi.fn();let runnerCalls=0;
    const manager=new VeymuxAutoUpdateManager({currentVersion:'1.4.318',stateFilePath,broadcast,requestRestart:restart,verifyInstalled:version=>verifyRunningVeymuxInstallation(version,installation),updateRunner:async()=>{runnerCalls++;writeVersion('1.4.319');return{status:'updated',currentVersion:'1.4.318',latestVersion:'1.4.319',source:'official'};}});
    expect(manager.getState()).toMatchObject({status:'error',latestVersion:'1.4.319',error:expect.stringContaining('not completed')});expect(()=>manager.confirmRestart()).toThrow();expect(restart).not.toHaveBeenCalled();
@@ -187,7 +188,7 @@ describe('pending installation verification',()=>{
    expect((await manager.checkNow()).status).toBe('ready');expect(runnerCalls).toBe(1);expect(restart).not.toHaveBeenCalled();
    // A later external replacement is re-read; loaded/cached ready is insufficient.
    writeVersion('1.4.318');expect(()=>manager.confirmRestart()).toThrow(/not completed/);expect(manager.getState().status).toBe('error');expect(restart).not.toHaveBeenCalled();
-   expect(JSON.parse(fs.readFileSync(stateFilePath,'utf8')).status).toBe('error');
+   expect(readStoredFixture(stateFilePath).status).toBe('error');
    await manager.checkNow();manager.confirmRestart();expect(restart).toHaveBeenCalledOnce();
    expect(broadcast).toHaveBeenCalledWith(expect.objectContaining({status:'error'}));
   }finally{fs.rmSync(temporary,{recursive:true,force:true});}

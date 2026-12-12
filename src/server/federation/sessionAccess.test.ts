@@ -1,6 +1,7 @@
+import { DatabaseSync } from 'node:sqlite';
+import { storedFixtureText } from '../../../tests/helpers/storedState.js';
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import fs from 'node:fs';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -19,21 +20,21 @@ describe('integration session access',() => {
     const f = fixture();
     f.store.update('s1', 'p1', { fence: 1, lease: f.lease });
     const ticket = f.store.ticket('s1', 'p1', f.lease.deviceId);
-    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('write failed'); });
+    const exec = DatabaseSync.prototype.exec;
+    const rename = vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function(this:DatabaseSync, sql:string) { if(sql === 'COMMIT') throw new Error('write failed'); exec.call(this,sql); });
     try { expect(() => f.store.consume(ticket, f.lease.deviceId)).toThrow('write failed'); }
     finally { rename.mockRestore(); }
     expect(() => f.store.consume(ticket, f.lease.deviceId)).toThrow();
     expect(f.store.consume(f.store.ticket('s1', 'p1', f.lease.deviceId), f.lease.deviceId)).toMatchObject({ sessionId: 's1' });
   });
-  it('rejects replay after a consumption commit with an unconfirmed directory fsync', () => {
+  it('rejects replay after a consumption commit with an unconfirmed acknowledgement', () => {
     const f = fixture();
     f.store.update('s1', 'p1', { fence: 1, lease: f.lease });
-    const ticket = f.store.ticket('s1', 'p1', f.lease.deviceId), sync = fs.fsyncSync;
-    const failure = vi.spyOn(fs, 'fsyncSync').mockImplementation(fd => {
-      if (fs.fstatSync(fd).isDirectory()) throw new Error('directory sync failed');
-      sync(fd);
+    const ticket = f.store.ticket('s1', 'p1', f.lease.deviceId), exec = DatabaseSync.prototype.exec;
+    const failure = vi.spyOn(DatabaseSync.prototype,'exec').mockImplementation(function(this:DatabaseSync,sql:string) {
+      exec.call(this,sql); if(sql === 'COMMIT') throw new Error('commit confirmation lost');
     });
-    try { expect(() => f.store.consume(ticket, f.lease.deviceId)).toThrow('directory sync failed'); }
+    try { expect(() => f.store.consume(ticket, f.lease.deviceId)).toThrow('commit confirmation lost'); }
     finally { failure.mockRestore(); }
     expect(() => f.store.consume(ticket, f.lease.deviceId)).toThrow();
     const restarted = new SessionAccessStore(f.file, () => true);
@@ -74,14 +75,14 @@ describe('integration session access',() => {
     expect(f.store.valid(claims, reader.deviceId)).toBe(false);
   });
   it('reads revisions without changing state or exposing private leases and preserves them on restart', () => {
-    const f = fixture(), empty = readFileSync(f.file, 'utf8');
+    const f = fixture(), empty = storedFixtureText(f.file);
     expect(f.store.revision('s1', 'p1')).toEqual({ fence: 0, readerFence: 0, exclusive: false });
-    expect(readFileSync(f.file, 'utf8')).toBe(empty);
+    expect(storedFixtureText(f.file)).toBe(empty);
     f.store.update('s1', 'p1', { fence: 4, lease: f.lease, exclusive: true });
     f.store.updateReaders('s1', 'p1', { fence: 8, leases: [{ ...f.lease, id: randomUUID(), deviceId: 'reader' }] });
-    const saved = readFileSync(f.file, 'utf8'), restarted = new SessionAccessStore(f.file, () => true);
+    const saved = storedFixtureText(f.file), restarted = new SessionAccessStore(f.file, () => true);
     expect(restarted.revision('s1', 'p1')).toEqual({ fence: 4, readerFence: 8, exclusive: true });
-    expect(readFileSync(f.file, 'utf8')).toBe(saved);
+    expect(storedFixtureText(f.file)).toBe(saved);
     expect(() => restarted.revision('s1', 'other-principal')).toThrow();
     f.revoke(); expect(() => f.store.revision('s1', 'p1')).toThrow();
   });

@@ -74,6 +74,7 @@ function clearSessionsCache(): void {
 }
 
 export interface PersistedSession {
+  viewMode?: 'terminal' | 'chat' | null;
   collectionRunId?: string | null;
   sessionId: string;  // 前端生成的 session ID
   name: string;
@@ -116,7 +117,7 @@ type NormalizableSession = Omit<PersistedSession, 'customName'> & { customName?:
 // without letting a delayed HTTP response replace facts observed since it began.
 const BACKEND_FACT_KEYS = [
   'backendSessionId', 'mode', 'tmuxSessionName', 'lastActivity',
-  'connected', 'live', 'restorable', 'activeProgram', 'cwd', 'shellTitle', 'agent', 'collectionRunId',
+  'connected', 'live', 'restorable', 'activeProgram', 'cwd', 'shellTitle', 'agent', 'collectionRunId', 'viewMode',
 ] as const;
 type BackendFacts = Partial<Pick<SessionInventoryClientSession, typeof BACKEND_FACT_KEYS[number]>>;
 interface ConfirmedBackendFacts {
@@ -152,12 +153,13 @@ function normalizeInventorySessionList(sessionList: SessionInventoryClientSessio
     shellTitle: sessionList[index]?.shellTitle ?? null,
     agent: sessionList[index]?.agent,
     collectionRunId: sessionList[index]?.collectionRunId ?? null,
+    viewMode: sessionList[index]?.viewMode,
   }));
 }
 
 function sessionListKey(sessionList: PersistedSession[]): string {
   return sessionList
-    .map((s) => `${s.sessionId}:${s.name}:${s.customName}:${s.backendSessionId}:${s.mode}:${s.tmuxSessionName}:${s.lastActivity}:${s.activeProgram ?? ''}:${s.cwd ?? ''}:${s.shellTitle ?? ''}:${JSON.stringify(s.agent) ?? ''}:${s.collectionRunId ?? ''}`)
+    .map((s) => `${s.sessionId}:${s.name}:${s.customName}:${s.backendSessionId}:${s.mode}:${s.tmuxSessionName}:${s.lastActivity}:${s.activeProgram ?? ''}:${s.cwd ?? ''}:${s.shellTitle ?? ''}:${JSON.stringify(s.agent) ?? ''}:${s.collectionRunId ?? ''}:${s.viewMode ?? ''}`)
     .join('|');
 }
 
@@ -182,8 +184,8 @@ export function readCachedSessionPersistenceSnapshot(): {
 export function useSessionPersistence(): UseSessionPersistenceReturn {
   // 同步从 localStorage hydrate 初始状态：缓存命中时 isLoading 直接 false，
   // UI 可以瞬间渲染；缓存未命中（真·第一次启动 / 清过缓存）才走 HTTP fetch。
-  const initialCached = useRef<PersistedSession[] | null>(readSessionsCache()).current;
-  const initialActiveId = useRef<string | null>(readActiveSessionId()).current;
+  const [initialCached] = useState<PersistedSession[] | null>(() => readSessionsCache());
+  const [initialActiveId] = useState<string | null>(() => readActiveSessionId());
   const [sessions, setSessions] = useState<PersistedSession[]>(initialCached ?? []);
   useEffect(() => { useSessionDirectoryStore.getState().replace(sessions); }, [sessions]);
   const [inventory, setInventory] = useState<SessionInventory | null>(null);
@@ -226,11 +228,14 @@ export function useSessionPersistence(): UseSessionPersistenceReturn {
 
   const applySessionList = useCallback((sessionList: PersistedSession[], options?: { reconcileActive?: boolean }) => {
     const filteredSessionList = sessionList.filter((session) => !removedSessionIdsRef.current.has(session.sessionId));
-    sessionsRef.current = filteredSessionList;
-    useSessionDirectoryStore.getState().replace(filteredSessionList);
-    ++sessionSnapshotRevisionRef.current;
-    setSessions((prev) => (sessionListKey(prev) === sessionListKey(filteredSessionList) ? prev : filteredSessionList));
-    writeSessionsCache(filteredSessionList);
+    const unchanged = sessionListKey(sessionsRef.current) === sessionListKey(filteredSessionList);
+    if (!unchanged) {
+      sessionsRef.current = filteredSessionList;
+      useSessionDirectoryStore.getState().replace(filteredSessionList);
+      ++sessionSnapshotRevisionRef.current;
+      setSessions(filteredSessionList);
+      writeSessionsCache(filteredSessionList);
+    }
     if (options?.reconcileActive) {
       reconcileActiveSessionId(filteredSessionList);
     }

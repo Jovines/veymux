@@ -1,3 +1,4 @@
+import { readSqliteValue, writeSqliteValue } from '../utils/sqliteValue.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -34,9 +35,7 @@ const status = (): NativeSearchStatus => ({ total: entries.size, indexed: [...en
 const publicRecord = (entry: Entry): NativeSessionRecord => ({ key: entry.key, agentSlug: entry.agentSlug, agentNativeSessionId: entry.agentNativeSessionId, title: entry.title, cwd: entry.cwd, updatedAt: entry.updatedAt });
 
 async function save(): Promise<void> {
-  const temporary = `${manifest}${temporarySuffix}`;
-  await fs.promises.writeFile(temporary, JSON.stringify({ version: 2, entries: [...entries.values()] }), { mode: 0o600 });
-  await fs.promises.rename(temporary, manifest);
+  writeSqliteValue(manifest, { version:2, entries:[...entries.values()] });
 }
 
 async function* lines(file: string): AsyncGenerator<string> {
@@ -263,7 +262,7 @@ async function build(): Promise<void> {
 async function initialize(): Promise<void> {
   await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 });
   try {
-    const cached = JSON.parse(await fs.promises.readFile(manifest, 'utf8')) as { version: number; entries: Entry[] };
+    const cached = readSqliteValue<{ version:number; entries:Entry[] }>(manifest) ?? {version:2,entries:[]};
     if (cached.version === 2 && Array.isArray(cached.entries)) for (const entry of cached.entries) {
       if (/^[a-f0-9]{64}$/.test(entry.key)) entries.set(entry.key, entry);
     }

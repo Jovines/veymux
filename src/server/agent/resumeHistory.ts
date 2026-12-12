@@ -1,5 +1,4 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import { readSqliteValue, writeSqliteValue } from '../utils/sqliteValue.js';
 import { getSessionPresentation } from '../utils/sessionDisplayName.js';
 import { randomUUID } from 'node:crypto';
 import { normalizePersistedAgentResumeInfo, type PersistedAgentResumeInfo } from './resumePersistence.js';
@@ -96,7 +95,7 @@ export class AgentResumeHistoryStore {
 
   private load(): void {
     try {
-      const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as Partial<AgentResumeHistoryDocument>;
+      const parsed = readSqliteValue<Partial<AgentResumeHistoryDocument>>(this.filePath) ?? {};
       this.entries = Array.isArray(parsed.entries)
         ? parsed.entries.map(normalizeEntry).filter((entry): entry is AgentResumeHistoryEntry => entry !== null)
           .sort((a, b) => b.closedAt - a.closedAt)
@@ -111,10 +110,6 @@ export class AgentResumeHistoryStore {
   }
 
   private persist(): void {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const tempPath = `${this.filePath}.tmp-${process.pid}`;
-    const document: AgentResumeHistoryDocument = { version: 1, entries: this.entries };
-    fs.writeFileSync(tempPath, JSON.stringify(document, null, 2), { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tempPath, this.filePath);
+    writeSqliteValue(this.filePath, { version:1, entries:this.entries });
   }
 }

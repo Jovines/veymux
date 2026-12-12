@@ -1,3 +1,4 @@
+import { readSqliteValue, writeSqliteValue } from '../utils/sqliteValue.js';
 /**
  * QuotaManager — periodic polling, caching, and broadcasting of subscription quotas.
  *
@@ -7,7 +8,6 @@
  * the global session WS channel.
  */
 
-import fs from 'fs';
 import path from 'path';
 import { homedir } from 'os';
 import type { QuotaResult, QuotaStatus, QuotaStatusWirePayload } from './types.js';
@@ -47,13 +47,8 @@ let broadcastFn: ((payload: QuotaStatusWirePayload) => void) | null = null;
 
 function loadCache(): QuotaStatus | null {
   try {
-    if (fs.existsSync(CACHE_PATH)) {
-      const raw = fs.readFileSync(CACHE_PATH, 'utf-8');
-      const parsed = JSON.parse(raw) as QuotaStatus;
-      if (parsed && Array.isArray(parsed.providers)) {
-        return parsed;
-      }
-    }
+    const parsed = readSqliteValue<QuotaStatus>(CACHE_PATH);
+    if (parsed && Array.isArray(parsed.providers)) return parsed;
   } catch {
     // Corrupt cache — ignore.
   }
@@ -62,11 +57,7 @@ function loadCache(): QuotaStatus | null {
 
 function saveCache(status: QuotaStatus): void {
   try {
-    const dir = path.dirname(CACHE_PATH);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-    fs.writeFileSync(CACHE_PATH, JSON.stringify(status, null, 2));
+    writeSqliteValue(CACHE_PATH, status);
   } catch {
     // Best-effort persistence.
   }

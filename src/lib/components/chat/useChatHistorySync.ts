@@ -20,7 +20,7 @@ export function useChatHistorySync(sessionId: string, visible: boolean,
       catch { if (!abort.signal.aborted) { failures++; onFailure(); } }
       finally {
         fetching = false;
-        if (!abort.signal.aborted) schedule(queued ? 0 : Math.min(30_000, 2500 * 2 ** failures));
+        if (!abort.signal.aborted) schedule(queued ? 0 : failures === 0 ? 6000 : Math.min(30_000, 2500 * 2 ** failures));
       }
     };
     const wake = () => {

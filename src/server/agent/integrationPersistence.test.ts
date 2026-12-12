@@ -1,3 +1,5 @@
+import { spySqliteCommits } from '../../../tests/helpers/sqliteCommits.js';
+import { readStoredFixture, storedFixturePath } from '../../../tests/helpers/storedState.js';
 // @vitest-environment node
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,7 +23,7 @@ it('does no clone, serialization, write, or fsync for a duplicate durable ACK, b
   const f = setup(); f.store.page(f.p, 'inbox'); f.store.append([f.fact(1)]);
   const event = f.store.page(f.p, 'inbox').events[0]!;
   f.store.ack(f.p, 'inbox', event.cursor);
-  const clone = vi.spyOn(globalThis, 'structuredClone'), stringify = vi.spyOn(JSON, 'stringify'), write = vi.spyOn(fs, 'writeFileSync'), fsync = vi.spyOn(fs, 'fsyncSync');
+  const clone = vi.spyOn(globalThis, 'structuredClone'), stringify = vi.spyOn(JSON, 'stringify'), write = spySqliteCommits(), fsync = spySqliteCommits();
   f.store.ack(f.p, 'inbox', event.cursor);
   expect(clone).not.toHaveBeenCalled(); expect(stringify).not.toHaveBeenCalled(); expect(write).not.toHaveBeenCalled(); expect(fsync).not.toHaveBeenCalled();
   expect(() => f.store.ack(f.p, 'new-consumer', event.cursor)).toThrow(expect.objectContaining({ code: 'EVENT_CONSUMER_NOT_STARTED' }));
@@ -56,7 +58,7 @@ it('does not re-encode old event payloads or clone the journal for new ACKs and 
   expect(clone.mock.calls[0]![0]).toMatchObject({ kind: 'message.reply' });
   const encodedEvents = stringify.mock.calls.map(([value]) => value).filter(value => value && typeof value === 'object' && 'event_id' in value);
   expect(encodedEvents).toHaveLength(1); expect(encodedEvents[0]).toMatchObject({ payload: { text: 'event-2' } });
-  const doc = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  const doc = readStoredFixture(f.file);
   expect(new IntegrationStore(f.file).page(f.p, 'audit').events.map(event => event.sequence)).toEqual([1, 2]);
   expect(doc.consumers['bridge:group:inbox']).toBe(1);
 });
@@ -64,12 +66,12 @@ it('does not re-encode old event payloads or clone the journal for new ACKs and 
 it('keeps ACK progress and indexed events unchanged when fsync fails, then retries durably', () => {
   const f = setup(); f.store.page(f.p, 'inbox'); f.store.append([f.fact(1)]);
   const first = f.store.page(f.p, 'inbox').events[0]!;
-  vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(() => { throw new Error('disk unavailable'); });
+  spySqliteCommits().mockImplementationOnce(() => { throw new Error('disk unavailable'); });
   expect(() => f.store.ack(f.p, 'inbox', first.cursor)).toThrow('disk unavailable');
   expect(f.store.page(f.p, 'inbox').events).toEqual([first]);
   f.store.ack(f.p, 'inbox', first.cursor);
   const second = f.fact(2);
-  vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(() => { throw new Error('disk unavailable'); });
+  spySqliteCommits().mockImplementationOnce(() => { throw new Error('disk unavailable'); });
   expect(() => f.store.append([second])).toThrow('disk unavailable');
   expect(f.store.page(f.p, 'inbox').events).toEqual([]);
   f.store.append([second]);
@@ -97,24 +99,16 @@ it('checks the configured capacity against exact UTF-8 segment bytes before pers
   expect(f.store.page(f.p, 'new').events).toEqual([]);
 });
 
-it('handles short vector writes across Unicode boundaries and keeps an interrupted temporary file uncommitted', () => {
-  const f = setup(); f.store.page(f.p, 'inbox');
-  const update = f.fact(1); update.event.payload.text = '消息，含有不同长度的字节。'.repeat(10);
-  const short = vi.spyOn(fs, 'writevSync').mockImplementation((descriptor, buffers) => {
-    const bytes = Buffer.concat(buffers as Buffer[]);
-    return fs.writeSync(descriptor, bytes, 0, Math.min(31, bytes.length));
-  });
-  short.mockImplementationOnce(() => { throw Object.assign(new Error('interrupted'), { code: 'EINTR' }); });
-  f.store.append([update]); expect(short.mock.calls.length).toBeGreaterThan(1); short.mockRestore();
-  expect(new IntegrationStore(f.file).page(f.p, 'inbox').events[0]!.payload).toEqual(update.event.payload);
-  const before = fs.readFileSync(f.file);
-  vi.spyOn(fs, 'writevSync').mockImplementationOnce((descriptor, buffers) => fs.writeSync(descriptor, (buffers[0] as Buffer).subarray(0, 1)))
-    .mockImplementationOnce(() => { throw new Error('disk full during write'); });
-  expect(() => f.store.append([f.fact(2)])).toThrow('disk full during write');
-  expect(fs.readFileSync(f.file)).toEqual(before);
-  vi.restoreAllMocks(); f.store.append([f.fact(2)]);
-  expect(new IntegrationStore(f.file).page(f.p, 'inbox').events.map(event => event.sequence)).toEqual([1, 2]);
-  expect(fs.statSync(f.file).mode & 0o777).toBe(0o600);
+it('preserves Unicode across SQLite commits and keeps a failed event transaction uncommitted', () => {
+  const f=setup(); f.store.page(f.p,'inbox'); const update=f.fact(1);
+  update.event.payload.text='消息，含有不同长度的字节。'.repeat(10); f.store.append([update]);
+  expect(new IntegrationStore(f.file).page(f.p,'inbox').events[0]!.payload).toEqual(update.event.payload);
+  const before=readStoredFixture(f.file);
+  const fault=spySqliteCommits().mockImplementationOnce(()=>{throw new Error('disk full during commit');});
+  expect(()=>f.store.append([f.fact(2)])).toThrow('disk full during commit');
+  expect(readStoredFixture(f.file)).toEqual(before); fault.mockRestore(); f.store.append([f.fact(2)]);
+  expect(new IntegrationStore(f.file).page(f.p,'inbox').events.map(event=>event.sequence)).toEqual([1,2]);
+  expect(fs.statSync(storedFixturePath(f.file)).mode & 0o777).toBe(0o600);
 });
 
 it('pushes the same authorized, ordered wire facts without cloning or re-encoding retained payloads', () => {

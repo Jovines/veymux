@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { gzipSync } from 'node:zlib';
+import { gzip, gunzip, gzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
-import { compressRecord, expandRecord } from './recordCompression.js';
+import { compressRecord, expandRecord, registerNativeRecordCompression } from './recordCompression.js';
 
 function frame(value: unknown): Uint8Array {
   const body = new TextEncoder().encode(JSON.stringify(value));
@@ -31,5 +32,34 @@ describe('compression before encryption', () => {
     await expect(expandRecord(Buffer.from('invalid gzip').toString('base64'))).rejects.toThrow();
     const bomb = gzipSync(Buffer.alloc(2 * 1024 * 1024 + 1));
     await expect(expandRecord(bomb.toString('base64'))).rejects.toThrow('exceeds budget');
+  });
+  it('supports registered native zlib codec and enforces the same expansion budget', async () => {
+    const gzipAsync = promisify(gzip);
+    const gunzipAsync = promisify(gunzip);
+    registerNativeRecordCompression({
+      gzip: input => gzipAsync(input, { level: 1 }),
+      gunzip: async (input, maxOutputLength) => {
+        try {
+          return await gunzipAsync(input, { maxOutputLength });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code === 'ERR_BUFFER_TOO_LARGE') {
+            throw new Error('Expanded record exceeds budget');
+          }
+          throw error;
+        }
+      },
+    });
+    try {
+      const value = { type: 'ws-data', id: 'terminal', data: 'line\r\n'.repeat(2000) };
+      const original = frame(value);
+      const compressed = await compressRecord(original, value.id);
+      const envelope = JSON.parse(new TextDecoder().decode(compressed.subarray(4)));
+      expect(envelope).toMatchObject({ type: 'compressed', id: value.id, encoding: 'gzip' });
+      expect(await expandRecord(envelope.data)).toEqual(value);
+      const bomb = gzipSync(Buffer.alloc(2 * 1024 * 1024 + 1));
+      await expect(expandRecord(bomb.toString('base64'))).rejects.toThrow('exceeds budget');
+    } finally {
+      registerNativeRecordCompression(null);
+    }
   });
 });

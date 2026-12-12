@@ -205,6 +205,14 @@ async function writeToControllingTty(sequence: string, inTmuxPane: boolean): Pro
 }
 
 async function main(): Promise<void> {
+  // Command line: `agentHook.js agent-hook <agent> <event>` — the literal
+  // `agent-hook <slug>` token doubles as the installer's ownership marker.
+  const args = process.argv.slice(2);
+  if (args[0] === 'agent-hook') args.shift();
+  let agent = args[0] ?? '';
+  const eventArg = args[1] ?? '';
+  const statusArg = args[2] ?? '';
+  const requiresJsonStdout = agent === 'antigravity';
   try {
     // Gate: emit when (a) inside a veymux-spawned shell (VEYMUX env), or
     // (b) inside any tmux pane (TMUX+TMUX_PANE) — there the passthrough wrap
@@ -214,13 +222,6 @@ async function main(): Promise<void> {
     const inTmuxPane = !!(process.env.TMUX && process.env.TMUX_PANE);
     if (!process.env[VEYMUX_ENV_MARKER] && !inTmuxPane) return;
 
-    // Command line: `agentHook.js agent-hook <agent> <event>` — the literal
-    // `agent-hook <slug>` token doubles as the installer's ownership marker.
-    const args = process.argv.slice(2);
-    if (args[0] === 'agent-hook') args.shift();
-    let agent = args[0] ?? '';
-    const eventArg = args[1] ?? '';
-    const statusArg = args[2] ?? '';
     if (!agent || !eventArg) return;
     if (process.env[GROK_HOOK_ENV]) agent = 'grok';
 
@@ -250,6 +251,11 @@ async function main(): Promise<void> {
     await writeToControllingTty(buildHookSequence(agent, event, input, statusArg || undefined), inTmuxPane);
   } catch {
     // Never break the agent's flow.
+  } finally {
+    // Antigravity hooks require a JSON object on stdout even when no action is taken.
+    if (requiresJsonStdout) {
+      try { fs.writeSync(1, '{}\n'); } catch { /* ignore */ }
+    }
   }
   process.exit(0);
 }

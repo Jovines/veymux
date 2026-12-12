@@ -1,3 +1,4 @@
+import { readSqliteValue, writeSqliteValue, removeSqliteValue } from './sqliteValue.js';
 /**
  * 单一来源的 Veymux 状态目录 + 原子写。CLI、supervisor、server 三方都读这里，
  * 避免每处各拼一次路径再写出一套略有出入的读写逻辑。
@@ -56,6 +57,7 @@ export function readLocalApiCa(state: Pick<ServerState, 'httpsCaPath'> | null, f
 }
 
 export function readJsonFile<T>(filePath: string): T | null {
+  if (filePath === INCIDENT_DISMISSED_PATH) return readSqliteValue<T>(filePath);
   try {
     return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
   } catch {
@@ -68,6 +70,7 @@ export function readJsonFile<T>(filePath: string): T | null {
  * 读方要么看到旧文件要么看到新文件，绝不会读到写了一半的 JSON。
  */
 export function writeJsonStateAtomic(filePath: string, value: unknown): void {
+  if (filePath === INCIDENT_DISMISSED_PATH) { writeSqliteValue(filePath,value); return; }
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const temporaryPath = `${filePath}.${process.pid}.tmp`;
   fs.writeFileSync(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
@@ -75,6 +78,7 @@ export function writeJsonStateAtomic(filePath: string, value: unknown): void {
 }
 
 export function removeJsonState(filePath: string): void {
+  if (filePath === INCIDENT_DISMISSED_PATH) { removeSqliteValue(filePath); return; }
   try {
     fs.rmSync(filePath, { force: true });
   } catch {

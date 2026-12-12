@@ -1,6 +1,5 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, openSync, writeFileSync, fsyncSync, closeSync, renameSync, unlinkSync, chmodSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { readSqliteValue, writeSqliteValue } from '../utils/sqliteValue.js';
+import { createHash, randomBytes } from 'node:crypto';
 
 const INVITATION_TTL_MS = 10 * 60 * 1000;
 const MAX_RECORDS = 2048;
@@ -42,7 +41,6 @@ export class RouteInvitationStore {
   constructor(private readonly options: RouteInvitationOptions) {
     valid(validIdentity(options.serviceId)); this.now = options.now ?? Date.now;
     this.read();
-    try { chmodSync(options.filePath, 0o600); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
   private hash(code: string): string {
     return createHash('sha256').update(`veymux-route-invitation-v1:${this.options.serviceId}:`).update(code).digest('hex');
@@ -51,10 +49,8 @@ export class RouteInvitationStore {
     try { return this.options.issuerAllowed(issuerId) && this.options.targetAvailable(targetServiceId); } catch { return false; }
   }
   private read(): RouteInvitation[] {
-    let raw: string;
-    try { raw = readFileSync(this.options.filePath, 'utf8'); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
-    const data: unknown = JSON.parse(raw);
+    const data: unknown = readSqliteValue(this.options.filePath);
+    if (data === null) return [];
     valid(object(data) && Object.keys(data).every(key => ['version', 'serviceId', 'invitations'].includes(key))
       && data.version === 1 && data.serviceId === this.options.serviceId && Array.isArray(data.invitations) && data.invitations.length <= MAX_RECORDS);
     const hashes = new Set<string>();
@@ -73,18 +69,7 @@ export class RouteInvitationStore {
     return data.invitations as unknown as RouteInvitation[];
   }
   private save(invitations: RouteInvitation[]): void {
-    mkdirSync(dirname(this.options.filePath), { recursive: true, mode: 0o700 });
-    const temporary = `${this.options.filePath}.${randomUUID()}.tmp`;
-    let fd: number | undefined;
-    try {
-      fd = openSync(temporary, 'wx', 0o600);
-      writeFileSync(fd, JSON.stringify({ version: 1, serviceId: this.options.serviceId, invitations }, null, 2));
-      fsyncSync(fd); closeSync(fd); fd = undefined;
-      renameSync(temporary, this.options.filePath);
-    } finally {
-      if (fd !== undefined) closeSync(fd);
-      try { unlinkSync(temporary); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    }
+    writeSqliteValue(this.options.filePath, { version:1, serviceId:this.options.serviceId, invitations });
   }
   create(issuerId: string, targetServiceId: string): { routeCode: string; expiresAt: number; invitationId: string };
   create(issuerId: string, targetServiceId: string, settings: RouteInvitationSettings | undefined): { routeCode: string; expiresAt: number | null; reusable?: boolean; invitationId: string };

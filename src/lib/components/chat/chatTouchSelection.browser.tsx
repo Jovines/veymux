@@ -71,9 +71,9 @@ it('lets selection handles move vertically and horizontally without cancelling n
   expect(move(paragraph, 20, 100).defaultPrevented).toBe(false);
   pointer(paragraph, 'pointerup');
   await page.getByRole('button', { name: '引用选中内容', exact: true }).click();
-  await expect.element(page.getByRole('button', { name: '移除消息引用' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: '移除引用 引用1' })).toBeVisible();
   await expect.element(page.getByRole('textbox')).toHaveTextContent('保留草稿');
-  expect(document.querySelector('.session-chat-composer blockquote')?.textContent).toContain('加粗文字');
+  expect(page.getByRole('button', { name: '预览引用 引用1' }).element().textContent).toContain('加粗文字');
   document.dispatchEvent(new Event('selectionchange'));
   expect(document.querySelector('[data-chat-text-selection]')).toBeNull();
 });

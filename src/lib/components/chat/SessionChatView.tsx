@@ -23,7 +23,7 @@ import { usesTouchTerminalLayout } from '../../utils/touchTerminalLayout';
 import { useKeyboardFocusGuard } from '../../hooks/useKeyboardFocusGuard';
 import './sessionChat.css';
 import { authorizeOwnedTerminalPaste } from '../../terminal/ownedPaste';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AtSign, ArrowDown, ArrowUp, ChevronUp, CornerDownRight, LoaderCircle, MessageCircle, Paperclip, Quote, RefreshCw, TerminalSquare, X } from 'lucide-react';
 import { currentSecureClient, savedConnection } from '../../federation/browserIntegration';
 import { ChatTimeline, ChatReferenceCard, ChatUserMessage, chatTime } from './ChatTimeline';
@@ -35,7 +35,7 @@ import { writeTerminalClipboardText } from '../../terminal/clipboardText';
 import { useShareAccess, useSessionCapabilities } from '../../federation/ShareAccessContext';
 import { readContextReferenceDrag, readFileReferenceDrag } from './fileReferenceTransfer';
 import { getActiveKeyboardLayer } from '../../hooks/useKeyboardLayer';
-import { activeChatMentions, attachmentToken, chatAttachmentKind, chatDraftSummary, composeChatDraft, mentionToken, parseChatDraft, type ChatAttachment, type ChatInsertionPoint, type ChatMention } from './chatComposerContent';
+import { activeChatMentions, activeChatQuotes, attachmentToken, chatAttachmentKind, chatDraftSummary, composeChatDraft, mentionToken, parseChatDraft, quoteToken, type ChatAttachment, type ChatInsertionPoint, type ChatMention, type ChatQuote } from './chatComposerContent';
 import { TerminalPeekTrigger } from './SessionTerminalPeek';
 import { LoadingSpinner } from '../ui/Loading';
 import { ChatComposerActions } from './ChatComposerActions';
@@ -80,7 +80,7 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
   const [replyPending, setReplyPending] = useState(snapshot?.replyPending);
   const [draft, setDraft] = useState(() => { try { return sessionStorage.getItem(`${storageKey}:draft`) || ''; } catch { return ''; } });
   const [extras, setExtras] = useState(() => { try { return parseChatDraft(sessionStorage.getItem(`${storageKey}:extras`) || ''); } catch { return parseChatDraft(''); } });
-  const attachments = extras.attachments, mentions = activeChatMentions(draft, extras.mentions);
+  const attachments = extras.attachments, mentions = activeChatMentions(draft, extras.mentions), quotes = activeChatQuotes(draft, extras.quotes ?? []);
   const [caret, setCaret] = useState(draft.length), [dismissedMention, setDismissedMention] = useState<string | null>(null);
   const [memberIndex, setMemberIndex] = useState(0);
   const mentionListId = useId();
@@ -92,7 +92,7 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
   const memberOptions = roster.members.filter(member => `${member.name} ${member.subtitle || ''} ${member.groupName}`.toLocaleLowerCase().includes((mentionMatch?.[1] || '').toLocaleLowerCase()));
   const selectedMemberIndex = Math.min(memberIndex, Math.max(0, memberOptions.length - 1));
   useEffect(() => { setMemberIndex(0); }, [mentionKey]);
-  useEffect(() => { try { sessionStorage.setItem(`${storageKey}:extras`, composeChatDraft(extras.mentions.map(mentionToken).join(' '), attachments, extras.mentions)); } catch { /* Keep in-memory attachments. */ } }, [storageKey, extras, attachments]);
+  useEffect(() => { try { const storedQuotes = extras.quotes ?? []; sessionStorage.setItem(`${storageKey}:extras`, composeChatDraft([...extras.mentions.map(mentionToken), ...storedQuotes.map(quoteToken)].join(' '), attachments, extras.mentions, storedQuotes)); } catch { /* Keep in-memory attachments. */ } }, [storageKey, extras, attachments]);
   const [reference, setReference] = useState<ChatReference | null>(() => { try { const value = JSON.parse(sessionStorage.getItem(`${storageKey}:reference`) || 'null'); return value && typeof value.author === 'string' && typeof value.time === 'string' && typeof value.text === 'string' ? value : null; } catch { return null; } });
   const [selectedReference, setSelectedReference] = useState<ChatTextSelection | null>(null);
   const [agentName, setAgentName] = useState(snapshot?.agentName ?? startup?.agent.displayName ?? '助手');
@@ -133,6 +133,7 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
   const [copied, setCopied] = useState('');
   const scroll = useRef<HTMLDivElement>(null), input = useRef<HTMLDivElement>(null);
   const pendingEditorCaret = useRef<number | null>(null), focusEditorAfterUpdate = useRef(false);
+  const lastEditorSelection = useRef<ChatInsertionPoint | null>(null);
   usePreserveInputFocus(scroll, input, active && touchLayout);
   const composer = useRef<HTMLDivElement>(null);
   const inputMasked = useKeyboardFocusGuard(input, active && touchLayout && !usesNativeKeyboardLayout(), keyboard);
@@ -143,7 +144,8 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
     pendingEditorCaret.current = null;
     if (focusEditorAfterUpdate.current) { focusEditorAfterUpdate.current = false; focusKeyboardInput(node); }
     setChatEditorCaret(node, caret);
-  }, [draft, attachments, mentions]);
+    lastEditorSelection.current = { value: draft, start: caret, end: caret };
+  }, [draft, attachments, mentions, quotes]);
   const nearBottom = useRef(snapshot?.nearBottom ?? true), busy = useRef(false), generation = useRef(0), refreshSequence = useRef(0);
   const content = useRef<HTMLDivElement>(null), section = useRef<HTMLElement>(null), filePicker = useRef<HTMLInputElement>(null), dragDepth = useRef(0);
   useSessionChatReview(sessionId, active && hasChatMessages && historyReady && !loading && !syncInterrupted, section);
@@ -188,14 +190,21 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
   const writeEditorDraft = (value: string, caret: number, focus = false) => {
     pendingEditorCaret.current = caret;
     focusEditorAfterUpdate.current = focus;
+    lastEditorSelection.current = { value, start: caret, end: caret };
     setDraft(value);
   };
   const updateFromEditor = (value: string, start: number, end = start) => {
+    lastEditorSelection.current = { value, start, end };
     setDraft(value); setCaret(end); setDismissedMention(null);
-    setExtras(current => ({ ...current,
-      attachments: current.attachments.filter(file => !file.reference || value.includes(attachmentToken(file))),
-      mentions: current.mentions.filter(member => value.includes(mentionToken(member))),
-    }));
+    setExtras(current => {
+      const nextQuotes = (current.quotes ?? []).filter(quote => value.includes(quoteToken(quote)));
+      return {
+        ...current,
+        attachments: current.attachments.filter(file => !file.reference || value.includes(attachmentToken(file))),
+        mentions: current.mentions.filter(member => value.includes(mentionToken(member))),
+        quotes: nextQuotes.length ? nextQuotes : undefined,
+      };
+    });
   };
   const insertText = (text: string, focus = true, insertion?: ChatInsertionPoint) => {
     const node = input.current, scope = inputScope.current, client = currentSecureClient(), layer = getActiveKeyboardLayer();
@@ -216,7 +225,15 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
   const removeComposerToken = (token: string) => {
     const start = draft.indexOf(token), next = draft.split(token).join('');
     writeEditorDraft(next, start < 0 ? draft.length : start, true);
-    setExtras(current => ({ ...current, attachments: current.attachments.filter(file => attachmentToken(file) !== token), mentions: current.mentions.filter(member => mentionToken(member) !== token) }));
+    setExtras(current => {
+      const nextQuotes = (current.quotes ?? []).filter(quote => quoteToken(quote) !== token);
+      return {
+        ...current,
+        attachments: current.attachments.filter(file => attachmentToken(file) !== token),
+        mentions: current.mentions.filter(member => mentionToken(member) !== token),
+        quotes: nextQuotes.length ? nextQuotes : undefined,
+      };
+    });
   };
   useEffect(() => {
     if (!attachments.length) return;
@@ -255,13 +272,25 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
     mediaCompression: true,
     sessionAttachments: !!access,
     directory: access ? access.directories?.find(directory => directory.access === 'write')?.path : '/tmp' });
+  const quoteNumber = useRef(0);
+  quoteNumber.current = Math.max(
+    quoteNumber.current,
+    ...(extras.quotes ?? []).map(quote => Number(quote.reference.match(/\d+$/)?.[0]) || 0),
+    ...Array.from(draft.matchAll(/【引用(\d+)】/g), match => Number(match[1]) || 0),
+  );
   const quoteReference = useCallback((next: ChatReference) => {
     if (!active || !canWrite) return;
     if (new TextEncoder().encode(next.text).byteLength > 8000) { setError('选中的内容较长，请缩小需要引用的范围。'); return; }
+    const quote: ChatQuote = { ...next, reference: `引用${++quoteNumber.current}` };
+    const node = input.current, selection = window.getSelection();
+    const liveSelection = node && selection?.rangeCount && node.contains(selection.anchorNode) ? readChatEditor(node) : null;
+    const insertion = liveSelection
+      ?? (lastEditorSelection.current?.value === draft ? lastEditorSelection.current : { value: draft, start: draft.length, end: draft.length });
     setSelectedReference(null);
-    setReference(next);
-    setError(''); window.getSelection()?.removeAllRanges(); focusKeyboardInput(input.current);
-  }, [active, canWrite]);
+    setExtras(current => ({ ...current, quotes: [...(current.quotes ?? []), quote] }));
+    insertText(`${quoteToken(quote)} `, true, insertion);
+    setError(''); window.getSelection()?.removeAllRanges();
+  }, [active, canWrite, draft]);
   const quoteMessage = useCallback((message: ChatMessage, selected?: string) => {
     quoteReference({ author: message.role === 'user' ? '用户' : agentName, time: chatTime(message.createdAt), text: selected || chatDraftSummary(parseChatContent(message.content).text) });
   }, [agentName, quoteReference]);
@@ -276,7 +305,11 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
     const root = section.current;
     if (!active) { root?.removeAttribute('data-chat-text-selection'); setSelectedReference(null); return; }
     const changed = () => {
-      const selected = root ? readChatTextSelection(root, root.ownerDocument.getSelection()) : null;
+      const editor = input.current, docSelection = root?.ownerDocument.getSelection() ?? null;
+      if (editor && docSelection?.rangeCount && editor.contains(docSelection.anchorNode)) {
+        lastEditorSelection.current = readChatEditor(editor);
+      }
+      const selected = root ? readChatTextSelection(root, docSelection) : null;
       // Set synchronously: selection handles must be excluded from the pager
       // before its next pointerdown, including in readonly conversations.
       root?.toggleAttribute('data-chat-text-selection', !!selected);
@@ -374,7 +407,15 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
   const historySyncFailed = useCallback(() => { setSyncInterrupted(true); setLoading(false); }, []);
   useChatHistorySync(sessionId, visible, refresh, historySyncFailed);
   useEffect(() => () => { generation.current++; }, []);
-  useEffect(() => { try { sessionStorage.setItem(`${storageKey}:draft`, draft); } catch { /* Storage may be unavailable. */ } }, [storageKey, draft]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try { sessionStorage.setItem(`${storageKey}:draft`, draft); } catch { /* Storage may be unavailable. */ }
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+      try { sessionStorage.setItem(`${storageKey}:draft`, draft); } catch { /* Storage may be unavailable. */ }
+    };
+  }, [storageKey, draft]);
   useEffect(() => { try { if (pending) sessionStorage.setItem(`${storageKey}:pending`, JSON.stringify(pending)); else sessionStorage.removeItem(`${storageKey}:pending`); } catch { /* Keep the in-memory draft. */ } }, [storageKey, pending]);
   const bottom = useCallback(() => { const el = scroll.current; if (el && el.clientHeight) { el.scrollTop = el.scrollHeight; scrollPosition.current = el.scrollTop; nearBottom.current = true; if (!pageState.current.hasNewer) setUnseen(false); } }, []);
   const replaceReplyPage = useCallback((items: ChatMessage[], page: ReplyVisit['page'], revision?: string) => {
@@ -491,7 +532,7 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
   }, [storageKey]);
   const send = async (retry?: Pending, actionContent?: string): Promise<boolean> => {
     if (busy.current || transfer.busy || !inputScope.current.active || !inputScope.current.canWrite || agentAvailable !== true) return false;
-    const item = retry || { content: actionContent ?? composeChatContent(composeChatDraft(draft, attachments, mentions), reference), requestId: crypto.randomUUID(), createdAt: Date.now() };
+    const item = retry || { content: actionContent ?? composeChatContent(composeChatDraft(draft, attachments, mentions, quotes), reference), requestId: crypto.randomUUID(), createdAt: Date.now() };
     if (!item.content || new TextEncoder().encode(item.content).byteLength > 32000) return false;
     cancelReplyNavigation(true);
     busy.current = true; setSending(true); setError(''); setReplyPending(undefined); setPending(item); nearBottom.current = true;
@@ -500,7 +541,7 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
     if (!retry && actionContent === undefined) {
       // Moving a Selection into a contenteditable can reopen a dismissed
       // mobile keyboard even without calling focus(). Clear content only.
-      pendingEditorCaret.current = null; focusEditorAfterUpdate.current = false;
+      pendingEditorCaret.current = null; focusEditorAfterUpdate.current = false; lastEditorSelection.current = null;
       setDraft(''); setReference(null); setExtras(parseChatDraft('')); setDismissedMention(null);
     }
     const attempt = generation.current;
@@ -634,21 +675,31 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
     {capabilities.has('session.terminal-view') && <button type="button" className={`${button} mt-5 bg-primary text-primary-foreground hover:bg-primary/90`} onClick={onTerminal}><TerminalSquare size={16} aria-hidden="true" />打开终端</button>}
     {chatUnavailable && canClearDisplay && <div className="mt-3 flex justify-center"><ChatComposerActions sessionId={sessionId} active={active} canWrite={false} {...displayActions} /></div>}
   </div>;
-  const tooLong = new TextEncoder().encode(composeChatContent(composeChatDraft(draft, attachments, mentions), reference)).byteLength > 32000;
-  return <section ref={section} style={keyboardLayout.rootStyle} data-session-chat onDragEnter={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); dragDepth.current++; if (canWrite) setDragging(true); } }} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = canWrite ? 'copy' : 'none'; } }} onDragLeave={event => { if (event.dataTransfer.types.includes('Files')) { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false); } }} onDrop={event => { let draggedReference: string | null; try { draggedReference = readFileReferenceDrag(event.dataTransfer); } catch (error) { event.preventDefault(); setError(error instanceof Error ? error.message : '文件引用无效'); return; } if (draggedReference && active && canWrite) { event.preventDefault(); event.stopPropagation(); insertReference(draggedReference, readContextReferenceDrag(event.dataTransfer)); return; } const files = Array.from(event.dataTransfer.files); if (files.length) { event.preventDefault(); event.stopPropagation(); setDragging(false); dragDepth.current = 0; transfer.addFiles(files); } else if (canWrite && (event.target as Element).closest('[data-chat-composer]')) { const text = event.dataTransfer.getData('text/plain'); if (text) { event.preventDefault(); insertText(text); } } }} onKeyDown={e => e.stopPropagation()} className="session-chat relative flex h-full min-h-0 flex-col overflow-hidden bg-[var(--chrome-bg)] text-foreground" aria-label={`${name}对话`}>
+  const canRenderOwnerDelivery = active && canWrite && capabilities.has('session.owner-menu');
+  const renderDelivery = useCallback((message: ChatMessage) => (
+    message.status === 'pending' && message.delivery
+      ? <ChatDeliveryNotice message={message} sessionId={sessionId} canWrite={canRenderOwnerDelivery} onTerminal={onTerminal} onRecovered={() => void refresh().catch(() => setSyncInterrupted(true))} />
+      : null
+  ), [sessionId, canRenderOwnerDelivery, onTerminal, refresh]);
+  const pendingMessageNode = useMemo(() => (
+    pending ? <ChatUserMessage content={pending.content} createdAt={pending.createdAt} status={sending ? '发送中…' : '待重试'}>{!sending && <><button type="button" className="min-h-9 rounded-lg px-2 hover:bg-surface-2" onClick={() => { const parsed = parseChatContent(pending.content); const restored = parseChatDraft(parsed.text); writeEditorDraft(restored.text, restored.text.length, true); setExtras(restored); setReference(parsed.reference); setPending(null); setError(''); focusKeyboardInput(input.current); }}>修改草稿</button><button type="button" className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-primary hover:bg-surface-2" disabled={!canWrite || agentAvailable !== true} onClick={() => void send(pending)}><RefreshCw size={12} />重试发送</button></>}</ChatUserMessage> : undefined
+  ), [pending, sending, canWrite, agentAvailable, send, writeEditorDraft, setExtras]);
+  const composedForLength = composeChatContent(composeChatDraft(draft, attachments, mentions, quotes), reference);
+  const tooLong = composedForLength.length * 3 > 32000 && new TextEncoder().encode(composedForLength).byteLength > 32000;
+  return <section ref={section} style={keyboardLayout.rootStyle} data-session-chat onDragEnter={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); dragDepth.current++; if (canWrite) setDragging(true); } }} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = canWrite ? 'copy' : 'none'; } }} onDragLeave={event => { if (event.dataTransfer.types.includes('Files')) { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false); } }} onDrop={event => { let draggedReference: string | null; try { draggedReference = readFileReferenceDrag(event.dataTransfer); } catch (error) { event.preventDefault(); setError(error instanceof Error ? error.message : '文件引用无效'); return; } if (draggedReference && active && canWrite) { event.preventDefault(); event.stopPropagation(); insertReference(draggedReference, readContextReferenceDrag(event.dataTransfer)); return; } const files = Array.from(event.dataTransfer.files); if (files.length) { event.preventDefault(); event.stopPropagation(); setDragging(false); dragDepth.current = 0; transfer.addFiles(files); } else if (canWrite && (event.target as Element).closest('[data-chat-composer]')) { const text = event.dataTransfer.getData('text/plain'); if (text) { event.preventDefault(); insertText(text); } } }} onKeyDown={e => e.stopPropagation()} className="session-chat relative grid h-full min-h-0 grid-rows-[minmax(0,1fr)_auto] bg-[var(--chrome-bg)] text-foreground" aria-label={`${name}对话`}>
     {mediaSettingsOpen && active && canWrite && <ChatMediaSettingsDialog close={() => setMediaSettingsOpen(false)} />}
     <MediaUploadToast result={active ? transfer.mediaResult : null} onDismiss={transfer.dismissMediaResult} />
-    <div ref={scroll} style={keyboardLayout.contentStyle} className="session-chat-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 [overflow-anchor:none] sm:px-8" onScroll={() => { const el = scroll.current!; if (!active || !el.clientHeight) return; scrollPosition.current = el.scrollTop; captureAnchor(); const programmed = programmaticScrollTop.current; programmaticScrollTop.current = undefined; if (programmed !== undefined && Math.abs(el.scrollTop - programmed) < 1) return; nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96; setUnseen(!nearBottom.current || pageState.current.hasNewer); if (el.scrollTop < el.clientHeight) void loadOlder(); }}>
+    <div ref={scroll} style={keyboardLayout.contentStyle} className="session-chat-scroll min-h-0 overflow-y-auto overscroll-contain px-4 [overflow-anchor:none] sm:px-8" onScroll={() => { const el = scroll.current!; if (!active || !el.clientHeight) return; scrollPosition.current = el.scrollTop; captureAnchor(); const programmed = programmaticScrollTop.current; programmaticScrollTop.current = undefined; if (programmed !== undefined && Math.abs(el.scrollTop - programmed) < 1) return; nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96; setUnseen(!nearBottom.current || pageState.current.hasNewer); if (el.scrollTop < el.clientHeight) void loadOlder(); }}>
       <div ref={content} className={`mx-auto flex min-h-full w-full max-w-screen-2xl flex-col ${messages.length || pending ? 'pb-12 pt-5 sm:pt-8' : 'py-5 sm:py-8'}`}>
         {hasOlder && !displayCutoff && <div ref={olderEdge} data-chat-older-edge aria-hidden="true" className="h-12 shrink-0">{olderLoading && <div className="space-y-2 py-2"><div className="chat-loading-skeleton h-3 w-3/4 rounded bg-surface-2" /><div className="chat-loading-skeleton h-3 w-1/2 rounded bg-surface-2" /></div>}</div>}
-        {!startup && (loading || !historyReady) && !displayMessages.length && !pending ? <ChatLoading /> : !displayMessages.length && !pending && chatUnavailable ? <div className="my-auto py-6">{unavailableNotice}</div> : !displayMessages.length && !pending ? <div className={`session-chat-welcome mx-auto flex shrink-0 flex-col items-center py-6 text-center ${touchLayout && keyboard.isOpen ? '' : 'my-auto'}`}><MessageCircle size={27} strokeWidth={1.5} className="mb-4 text-primary" /><h2 className="text-xl font-semibold tracking-tight sm:text-2xl">想一起完成什么？</h2><p className="mt-2 max-w-md text-[15px] leading-7 text-muted-foreground">直接描述你的目标，或从一个问题开始。</p><div className="mt-5 flex flex-wrap justify-center gap-2">{['帮我梳理一下当前工作', '请解释一下刚才的结果', '我们继续下一步'].map(text => <button type="button" key={text} className={`${button} border border-border/60 text-left text-xs text-muted-foreground`} disabled={!canWrite} onClick={() => { writeEditorDraft(text, text.length, true); }}>{text}</button>)}</div><SessionModeWelcomeHint onTerminal={onTerminal} /></div> : <ChatTimeline replyFeedback={replyFeedback} onJumpToReply={jumpToReply} locatingReply={locatingReply} locatedMessageId={locatedMessageId} unreadIds={unreadIds} viewing={visible && unreadEntryReady && historyReady && !loading && !syncInterrupted} onViewed={markViewed} pendingMessage={pending && <ChatUserMessage content={pending.content} createdAt={pending.createdAt} status={sending ? '发送中…' : '待重试'}>{!sending && <><button type="button" className="min-h-9 rounded-lg px-2 hover:bg-surface-2" onClick={() => { const parsed = parseChatContent(pending.content); const restored = parseChatDraft(parsed.text); writeEditorDraft(restored.text, restored.text.length, true); setExtras(restored); setReference(parsed.reference); setPending(null); setError(''); focusKeyboardInput(input.current); }}>修改草稿</button><button type="button" className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-primary hover:bg-surface-2" disabled={!canWrite || agentAvailable !== true} onClick={() => void send(pending)}><RefreshCw size={12} />重试发送</button></>}</ChatUserMessage>} sessionId={sessionId} uiWritable={active && canWrite && !pending && !sending && agentAvailable === true} onAction={onAction} messages={displayMessages} renderDelivery={message => message.status === 'pending' && message.delivery ? <ChatDeliveryNotice message={message} sessionId={sessionId} canWrite={active && canWrite && capabilities.has('session.owner-menu')} onTerminal={onTerminal} onRecovered={() => void refresh().catch(() => setSyncInterrupted(true))} /> : null} scrollRoot={scroll} nearbyIds={nearbyIds} agentName={agentName} agentSlug={agentSlug} canWrite={canWrite && !chatUnavailable} copied={copied} onReference={quoteMessage} onCopy={onCopy} />}
+        {!startup && (loading || !historyReady) && !displayMessages.length && !pending ? <ChatLoading /> : !displayMessages.length && !pending && chatUnavailable ? <div className="my-auto py-6">{unavailableNotice}</div> : !displayMessages.length && !pending ? <div className={`session-chat-welcome mx-auto flex shrink-0 flex-col items-center py-6 text-center ${touchLayout && keyboard.isOpen ? '' : 'my-auto'}`}><MessageCircle size={27} strokeWidth={1.5} className="mb-4 text-primary" /><h2 className="text-xl font-semibold tracking-tight sm:text-2xl">想一起完成什么？</h2><p className="mt-2 max-w-md text-[15px] leading-7 text-muted-foreground">直接描述你的目标，或从一个问题开始。</p><div className="mt-5 flex flex-wrap justify-center gap-2">{['帮我梳理一下当前工作', '请解释一下刚才的结果', '我们继续下一步'].map(text => <button type="button" key={text} className={`${button} border border-border/60 text-left text-xs text-muted-foreground`} disabled={!canWrite} onClick={() => { writeEditorDraft(text, text.length, true); }}>{text}</button>)}</div><SessionModeWelcomeHint onTerminal={onTerminal} /></div> : <ChatTimeline replyFeedback={replyFeedback} onJumpToReply={jumpToReply} locatingReply={locatingReply} locatedMessageId={locatedMessageId} unreadIds={unreadIds} viewing={visible && unreadEntryReady && historyReady && !loading && !syncInterrupted} onViewed={markViewed} pendingMessage={pendingMessageNode} sessionId={sessionId} uiWritable={active && canWrite && !pending && !sending && agentAvailable === true} onAction={onAction} messages={displayMessages} renderDelivery={renderDelivery} scrollRoot={scroll} nearbyIds={nearbyIds} agentName={agentName} agentSlug={agentSlug} canWrite={canWrite && !chatUnavailable} copied={copied} onReference={quoteMessage} onCopy={onCopy} />}
       </div>
     </div>
     {dragging && <div className="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-2xl border-2 border-dashed border-primary bg-surface/95 text-sm text-primary"><Paperclip size={18} className="mr-2" />松开以添加文件</div>}
     {chatUnavailable && (!!displayMessages.length || !!pending) && <div className="shrink-0 px-3 pb-4 sm:px-8">
       {unavailableNotice}
     </div>}
-    <div ref={composer} hidden={chatUnavailable} className="session-chat-composer relative z-20 shrink-0 px-3 pb-3 pt-1 sm:px-8 sm:pb-4">
+    <div ref={composer} hidden={chatUnavailable} className="session-chat-composer px-3 pb-3 pt-1 sm:px-8 sm:pb-4">
 
       <div className="relative mx-auto max-w-screen-2xl">
       {startup && agentAvailable !== true && !displayMessages.length && !pending && <div data-chat-launch-status className="mb-2"><SessionChatStartupStatus launch={startup} interrupted={syncInterrupted} onTerminal={onTerminal} /></div>}
@@ -660,18 +711,18 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
         <div className="min-h-0 flex-1 overflow-y-auto p-1.5">{roster.status === 'loading' ? <p role="status" className="px-3 py-4 text-sm text-muted-foreground">正在加载成员…</p> : roster.status === 'error' ? <div className="flex items-center justify-between px-3 py-2 text-sm text-muted-foreground">暂时无法读取成员<button type="button" className={button} onClick={roster.retry}>重试</button></div> : !memberOptions.length ? <p className="px-3 py-4 text-sm text-muted-foreground">{roster.members.length ? '没有匹配的成员' : '暂无其他可联系的 Agent 会话'}</p> : memberOptions.map((member, index) => <button key={`${member.groupId}:${member.sessionId}`} id={`${mentionListId}-${index}`} role="option" aria-selected={index === selectedMemberIndex} type="button" className={`flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-surface-2 ${index === selectedMemberIndex ? 'bg-surface-2' : ''}`} onPointerDown={event => event.preventDefault()} onClick={() => chooseMember(member)}><AtSign size={15} className="shrink-0 text-primary" /><span className="min-w-0 flex-1"><span className="block truncate">{member.name}</span>{member.subtitle && <span className="block truncate text-xs text-muted-foreground">{member.subtitle}</span>}</span><span className="max-w-[40%] truncate text-xs text-muted-foreground">{member.groupName || '直接联系'}</span></button>)}</div>
         <p className="shrink-0 border-t border-border/50 px-3 py-2 text-[11px] text-muted-foreground">让当前 Agent 按你的要求联系该成员</p>
       </div>}
-      <div data-chat-terminal-dock className="pointer-events-none relative z-20 mb-1.5 flex min-h-8 items-end justify-between sm:min-h-7">
+      <div data-chat-terminal-dock className="pointer-events-none mb-1.5 flex min-h-8 items-end justify-between sm:min-h-7">
         {terminalAccess}
         {locatingReply || returnCount > 0 ? <button type="button" aria-label={locatingReply ? '取消定位' : '返回回复'} className={`${floatingButton} pointer-events-auto ml-3 text-foreground/80`} onPointerDown={event => event.preventDefault()} onClick={() => locatingReply ? cancelReplyNavigation() : returnToReply()}>
           {locatingReply ? <X size={13} aria-hidden="true" /> : <CornerDownRight size={13} aria-hidden="true" />}<span>{locatingReply ? '取消定位' : '返回回复'}</span>
         </button> : (unseen || unreadIds.length > 0) && <div data-chat-new-message-prompt className="chat-new-message-prompt pointer-events-auto ml-3 min-w-0"><button type="button" aria-label={unreadIds.length ? `${unreadIds.length} 条未读消息` : '回到最新'} className={`${floatingButton} text-foreground/80`} onPointerDown={event => event.preventDefault()} onClick={() => void (unreadIds.length ? jumpUnread() : jumpLatest())}><ArrowDown size={14} className="shrink-0" /><span className="truncate">{unreadIds.length ? `${unreadIds.length} 条未读` : '回到最新'}</span></button></div>}
       </div>
-      <form data-chat-composer className="rounded-2xl border border-border bg-surface p-2.5 transition-colors focus-within:border-primary/60" onSubmit={e => { e.preventDefault(); if (!pending) void send(); }}>
+      <form data-chat-composer className="rounded-2xl border border-border bg-surface p-2.5 focus-within:border-primary/60" onSubmit={e => { e.preventDefault(); if (!pending) void send(); }}>
         {reference && <ChatReferenceCard reference={reference} onRemove={() => setReference(null)} />}
         <input ref={filePicker} type="file" multiple tabIndex={-1} className="hidden" aria-label="选择附件" onChange={event => { transfer.addFiles(Array.from(event.currentTarget.files || [])); event.currentTarget.value = ''; }} />
-        <div className="relative min-w-0 w-full">
-        <div aria-hidden="true" className={`session-chat-input-sizer pointer-events-none col-start-1 row-start-1 overflow-hidden whitespace-pre-wrap break-words px-1 py-2 text-base leading-7 ${inputMasked ? '' : 'invisible'} ${draft ? '' : 'text-muted-foreground/60'}`}>{draft ? <ChatInlineContent text={draft + ' '} files={attachments} mentions={mentions} mirror /> : (inputMasked ? canWrite ? '输入消息… ' : '此会话仅允许查看 ' : ' ')}</div>
-        <ChatRichEditor input={input} value={draft} files={attachments} mentions={mentions} masked={inputMasked} readOnly={!canWrite || chatUnavailable} label={`给${agentName}的消息`} placeholder={canWrite ? '输入消息…' : '此会话仅允许查看'}
+        <div className="relative grid min-w-0 w-full">
+        <div aria-hidden="true" className={`session-chat-input-sizer pointer-events-none col-start-1 row-start-1 overflow-hidden whitespace-pre-wrap break-words px-1 py-2 text-base leading-7 ${inputMasked ? '' : 'invisible'} ${draft ? '' : 'text-muted-foreground/60'}`}>{draft ? <ChatInlineContent text={draft + ' '} files={attachments} mentions={mentions} quotes={quotes} mirror /> : (inputMasked ? canWrite ? '输入消息… ' : '此会话仅允许查看 ' : ' ')}</div>
+        <ChatRichEditor input={input} value={draft} files={attachments} mentions={mentions} quotes={quotes} masked={inputMasked} readOnly={!canWrite || chatUnavailable} label={`给${agentName}的消息`} placeholder={canWrite ? '输入消息…' : '此会话仅允许查看'}
           onInput={updateFromEditor} onFocus={() => setSelectedReference(null)} onTokenRemove={removeComposerToken}
           onPaste={event => { const { files, text } = clipboardEventContent(event.clipboardData); const native = getVeymuxDesktopBridge();
             if (files.length || native?.readClipboardFiles || !text && (native || typeof navigator.clipboard?.read === 'function')) { event.preventDefault(); void transfer.paste({ files, text }); return; }

@@ -255,6 +255,40 @@ describe('RelayRouter and RelayClient', () => {
     phone.client.send(JSON.stringify({ type: 'register', serviceIds: ['C'], ttlMs: 1000 }));
     expect((await closed)[0]).toBe(1008);
   });
+  it('routes negotiated binary relay frames end-to-end without base64 overhead and rejects malformed binary frames', async () => {
+    const { a, phone } = await setup();
+    const c = await pair();
+    const relay = new RelayClient(a.client, { targets: new Map([['C', async () => c.client]]) });
+    cleanups.push(() => relay.close());
+    await once(a.server, 'message');
+
+    const opened = next(phone.client);
+    phone.client.send(JSON.stringify({ type: 'open', streamId: 'bin-1', serviceId: 'C', binaryFrames: true }));
+    expect(await opened).toEqual({ type: 'opened', streamId: 'bin-1', binaryFrames: true });
+
+    const idBytes = Buffer.from('bin-1', 'utf8');
+    const upPayload = Buffer.from([1, 2, 3, 254, 255]);
+    const upFrame = Buffer.concat([Buffer.from([0x01, idBytes.length]), idBytes, upPayload]);
+    const targetReceived = once(c.server, 'message');
+    phone.client.send(upFrame);
+    const [targetData, targetIsBinary] = await targetReceived;
+    expect(targetIsBinary).toBe(true);
+    expect([...(targetData as Buffer)]).toEqual([1, 2, 3, 254, 255]);
+
+    const downReceived = once(phone.client, 'message');
+    c.server.send(Buffer.from([99, 0, 42]));
+    const [downData, downIsBinary] = await downReceived;
+    expect(downIsBinary).toBe(true);
+    const downBuf = downData as Buffer;
+    expect(downBuf[0]).toBe(0x01);
+    expect(downBuf[1]).toBe(idBytes.length);
+    expect(downBuf.subarray(2, 2 + idBytes.length).toString('utf8')).toBe('bin-1');
+    expect([...downBuf.subarray(2 + idBytes.length)]).toEqual([99, 0, 42]);
+
+    const closed = once(phone.client, 'close');
+    phone.client.send(Buffer.from([0x99, 1, 65]));
+    expect((await closed)[0]).toBe(1008);
+  });
 });
 
 describe('password protection at the relay boundary', () => {

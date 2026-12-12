@@ -59,7 +59,7 @@ function fixture() {
   return { context, routes, automationStore, filePath, open, state, entry, deps, response };
 }
 
-it.each(['shell', 'tmux'] as const)('runs persisted %s automations identically by schedule and by manual request', async mode => {
+it.each(['tmux'] as const)('runs persisted %s automations identically by schedule and by manual request', async mode => {
   const f = fixture(), res = f.response();
   await f.routes.get('/operations/automations')!({ body: { name: 'Review', cwd: '/work', command: 'codex', mode,
     schedule: { kind: 'interval', everyMinutes: 60 } } }, res);
@@ -80,7 +80,7 @@ it('preserves the backend when an older automation client edits without a mode',
   expect(f.automationStore.get(saved.id)?.mode).toBe('tmux');
 });
 
-it.each(['shell', 'tmux', undefined])('restores a closed execution using requested backend %s', async mode => {
+it.each(['tmux', undefined])('restores a closed execution using requested backend %s', async mode => {
   const f = fixture();
   const restored = await f.routes.get('/operations/execution-archives/:sessionId/restore')!({ params: { sessionId: 'archived' }, body: { mode } });
   expect(f.open).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ mode: mode ?? 'tmux', preferredFrontendSessionId: 'archived' }));
@@ -111,4 +111,14 @@ it.each([false, true])('refuses unavailable tmux instead of silently creating Sh
   const f = fixture();
   await expect(f.context.spawnTerminalSessionUnlocked({}, { mode: 'tmux', cwd: '/work', attachExistingOnly })).rejects.toThrow(/tmux|TMUX/);
   expect(f.deps.getTmuxStatus).toHaveBeenCalledOnce();
+});
+
+it('rejects retired Shell launches before persisting automation or restoring workspace', async () => {
+  const f = fixture(), res = f.response();
+  await f.routes.get('/operations/automations')!({ body: { name: 'Review', cwd: '/work', command: 'codex', mode: 'shell', schedule: { kind: 'interval', everyMinutes: 60 } } }, res);
+  expect(res.status).toHaveBeenCalledWith(400);
+  expect(f.automationStore.list()).toEqual([]);
+  await expect(f.routes.get('/operations/execution-archives/:sessionId/restore')!({ params: { sessionId: 'archived' }, body: { mode: 'shell' } })).rejects.toMatchObject({ code: 'SHELL_MODE_RETIRED' });
+  expect(f.deps.restoreTaskWorkspace).not.toHaveBeenCalled();
+  expect(f.open).not.toHaveBeenCalled();
 });

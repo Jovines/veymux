@@ -1,8 +1,7 @@
+import { readSqliteValue, writeSqliteValue } from '../utils/sqliteValue.js';
 import type { Request } from 'express';
 import { encryptedRequestSubject } from '../federation/requestContext.js';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
 import { PacketChannel, type Packet } from '../federation/packets.js';
 import { secureConnection, type Identity } from '../federation/secureProtocol.js';
 import { socketDuplex } from '../federation/socketDuplex.js';
@@ -141,7 +140,7 @@ export class CollaborationPeerTransport {
     scopeFor?: (serviceId: string) => string[] | undefined;
     activity?: () => Array<{ sessionId: string; last_terminal_output_at: number | null; activity_observed_at: number | null }> }) {
     try {
-      const data = JSON.parse(readFileSync(options.file, 'utf8'));
+      const data = readSqliteValue<{ version:number; bindings:Binding[] }>(options.file) ?? {version:1,bindings:[]};
       if (data.version === 1 && Array.isArray(data.bindings)) this.bindings = data.bindings.filter((b: Binding) => {
         try { validateCollaborationNode(b.peer); return typeof b.groupId === 'string' && new URL(b.localOrigin).origin === b.localOrigin; } catch { return false; }
       });
@@ -156,7 +155,7 @@ export class CollaborationPeerTransport {
     // A queued message may arrive while an empty scan is finishing.
     setImmediate(() => this.wake());
   }
-  start() { if (this.timer || this.stopped) return; this.options.store.onMessageQueued = () => this.notify(); this.timer = setInterval(() => this.wake(), 500); this.timer.unref(); this.wake(); }
+  start() { if (this.timer || this.stopped) return; this.options.store.onMessageQueued = () => this.notify(); this.timer = setInterval(() => { if (this.bindings.length > 0) this.wake(); }, 1500); this.timer.unref(); this.wake(); }
   close() { this.stopped = true; this.options.store.onMessageQueued = undefined; clearInterval(this.timer); for (const client of this.clients.values()) void client.then(c => c.close()).catch(() => {}); this.clients.clear(); }
   private live(b: Binding) {
     const group = this.options.store.getGroup(b.groupId);
@@ -174,9 +173,7 @@ export class CollaborationPeerTransport {
     const next = [...this.bindings.filter(b => b.groupId !== groupId), ...peers.map(peer => ({ groupId, localOrigin, peer }))]
       .sort((a, b) => a.groupId.localeCompare(b.groupId) || a.peer.serviceId.localeCompare(b.peer.serviceId));
     if (JSON.stringify(next) !== JSON.stringify(this.bindings)) {
-      mkdirSync(dirname(this.options.file), { recursive: true, mode: 0o700 });
-      const temp = `${this.options.file}.${process.pid}.tmp`;
-      writeFileSync(temp, JSON.stringify({ version: 1, bindings: next }), { mode: 0o600 }); renameSync(temp, this.options.file);
+      writeSqliteValue(this.options.file, { version:1, bindings:next });
       this.bindings = next; this.nextAttempt.clear();
       for (const client of this.clients.values()) void client.then(c => c.close()).catch(() => {});
       this.clients.clear();
@@ -188,10 +185,7 @@ export class CollaborationPeerTransport {
     if (this.bindings.some(binding => binding.peer.serviceId === serviceId && this.live(binding))) throw new Error('该服务仍被协作组使用，请先移出对应成员');
     const next = this.bindings.filter(binding => binding.peer.serviceId !== serviceId);
     if (next.length === this.bindings.length) return;
-    mkdirSync(dirname(this.options.file), { recursive: true, mode: 0o700 });
-    const temporary = `${this.options.file}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify({ version: 1, bindings: next }), { mode: 0o600 });
-    renameSync(temporary, this.options.file); this.bindings = next;
+    writeSqliteValue(this.options.file, { version:1, bindings:next }); this.bindings = next;
     for (const [key, client] of this.clients) if (key.endsWith(`:${serviceId}`)) {
       this.clients.delete(key); this.nextAttempt.delete(key);
       void client.then(rpc => rpc.close()).catch(() => {});

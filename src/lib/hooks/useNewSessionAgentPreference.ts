@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { SECURE_READY_EVENT } from '../federation/connectionRecovery';
 import {
   getAgentLaunchers,
   getSettings,
@@ -18,6 +19,7 @@ export function readNewSessionAgentPreference(): NewSessionAgentPreference {
     return {
       slug: value.slug,
       command: value.command,
+      yoloCommand: typeof value.yoloCommand === 'string' && value.yoloCommand.trim() ? value.yoloCommand.trim() : undefined,
       displayName: typeof value.displayName === 'string' ? value.displayName : value.slug,
       capabilities: Array.isArray(value.capabilities)
         ? value.capabilities.filter((capability): capability is string => typeof capability === 'string')
@@ -84,7 +86,11 @@ export function useNewSessionAgentPreference() {
   useEffect(() => {
     const changed = () => { void refresh().catch(() => {}); };
     window.addEventListener('veymux:new-session-preference-changed', changed);
-    return () => window.removeEventListener('veymux:new-session-preference-changed', changed);
+    window.addEventListener(SECURE_READY_EVENT, changed);
+    return () => {
+      window.removeEventListener('veymux:new-session-preference-changed', changed);
+      window.removeEventListener(SECURE_READY_EVENT, changed);
+    };
   }, [refresh]);
 
   const selectAgent = useCallback(async (next: NewSessionAgentPreference) => {

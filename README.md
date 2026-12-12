@@ -34,7 +34,7 @@ Veymux 是一个可自托管的 Web 终端与 AI Agent 工作区。你可以在�
 | 项目 | 要求 |
 | --- | --- |
 | 服务系统 | macOS 或 Linux；Windows 用户可在 WSL2 的 Linux 环境中尝试 |
-| Node.js | **22 或更新版本**，并安装 npm |
+| Node.js | **22.16+（22 LTS）或 24+**，并安装 npm |
 | 持久会话 | `tmux`，需要能从 `PATH` 找到 |
 | 客户端 | 当前版本的 Chrome、Edge、Firefox 或 Safari；手机可通过 HTTPS 安装 PWA |
 | macOS 桌面安装包 | Rust 正式版要求 macOS 14+，当前打包目标为 Apple Silicon（arm64），见 [Releases](https://github.com/Jovines/veymux/releases) |
@@ -87,7 +87,7 @@ npx veymux --host 127.0.0.1
 
 从 [GitHub Releases](https://github.com/Jovines/veymux/releases) 下载 DMG，安装后打开连接中心。桌面版可以复用本机服务，也可以连接局域网或公网中的独立服务。
 
-如果本机已有 Node.js 22+ 和 CLI，桌面版会检测并按需启动服务；缺少 CLI 时，可点击「安装并启动」安装到 `~/.veymux/cli`。缺少合适的 Node.js 时，连接中心提供官网下载入口。退出桌面版后，独立服务继续运行。
+如果本机已有 Node.js 22.16+（22 LTS）或 24+ 和 CLI，桌面版会检测并按需启动服务；缺少 CLI 时，可点击「安装并启动」安装到 `~/.veymux/cli`。缺少合适的 Node.js 时，连接中心提供官网下载入口。退出桌面版后，独立服务继续运行。
 
 桌面版提供原生窗口、快捷键、Finder 文件交互和独立的应用更新。打包、签名与升级说明见 [Veymux for macOS](docs/macos-desktop.md)。
 
@@ -429,7 +429,7 @@ cd veymux
 ./install-local.sh
 ```
 
-脚本会执行 `npm install` → `npm run build` → `npm install -g .`。终端使用 tmux control mode，不再编译或加载 node-pty。
+脚本会执行 `npm install` → `npm run build` → `npm install -g .`。终端使用 tmux control mode，数据库使用 Node 内置 SQLite。
 
 若你开启了访问密码，并希望在自动化脚本里无交互访问（不关闭鉴权），可先尝试复用 cookie，再按需登录刷新：
 
@@ -489,7 +489,7 @@ npm start
 
 ## 系统依赖
 
-依赖与安装要求见[运行环境](#运行环境)。开发前请准备 Node.js 22+、tmux 及所需的原生模块编译工具。
+依赖与安装要求见[运行环境](#运行环境)。开发前请准备 Node.js 22.16+（22 LTS）或 24+、tmux ；仅启用可选原生功能时需要相应编译工具。
 
 ### tmux 焦点跟踪
 
@@ -651,7 +651,7 @@ CLI 服务更新与 macOS 应用更新相互独立。安装新 CLI 后需确认�
 
 Veymux 使用 [MIT License](LICENSE)。打包的第三方组件和字体另有各自许可，见[第三方声明](public/third-party-notices.txt)。
 
-感谢 [xterm.js](https://github.com/xtermjs/xterm.js)、[tmux](https://github.com/tmux/tmux)、[node-pty](https://github.com/microsoft/node-pty)、[noVNC](https://github.com/novnc/noVNC) 及其他开源项目；界面配色来自 [Flexoki](https://stephango.com/flexoki)。
+感谢 [xterm.js](https://github.com/xtermjs/xterm.js)、[tmux](https://github.com/tmux/tmux)、[noVNC](https://github.com/novnc/noVNC) 及其他开源项目；界面配色来自 [Flexoki](https://stephango.com/flexoki)。
 
 
 

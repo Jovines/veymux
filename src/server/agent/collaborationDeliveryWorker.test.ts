@@ -1,3 +1,4 @@
+import { spySqliteCommits } from '../../../tests/helpers/sqliteCommits.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -217,7 +218,7 @@ describe('background collaboration delivery', () => {
     expect(write).not.toHaveBeenCalled();
     store = new CollaborationStore(file); worker = makeWorker();
     expect(store.getMessage(message.id)).toMatchObject({ content: 'Please verify', status: 'failed', failureReason: reason });
-    const persist = vi.spyOn(fs, 'renameSync');
+    const persist = spySqliteCommits();
     worker.start();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(persist).not.toHaveBeenCalled();
@@ -284,7 +285,7 @@ describe('background collaboration delivery', () => {
 
   it('never writes if persisting the transport attempt fails', async () => {
     const message = send();
-    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk full'); });
+    spySqliteCommits().mockImplementationOnce(() => { throw new Error('disk full'); });
     await expect(worker.run('b')).rejects.toThrow('disk full');
     expect(write).not.toHaveBeenCalled();
     expect(store.receipt(message.id)).toMatchObject({ status: 'pending', attempt_count: 0 });
@@ -296,7 +297,9 @@ describe('background collaboration delivery', () => {
     resolve.mockResolvedValue({ state: 'ready', tracksWriteProgress: true, write: async (_messages, progress) => {
       progress?.('queue_wait'); progress?.('paste_attempted'); bytes();
     } });
-    vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(() => { throw new Error('cannot flush write journal'); });
+    spySqliteCommits().mockImplementation((_sql,db) => {
+      if (db.prepare("SELECT json_extract(json,'$.write_stage') AS stage FROM records WHERE section='transport' AND key=?").get(message.id)?.stage === 'paste_attempted') throw new Error('cannot flush write journal');
+    });
     await worker.run('b');
     expect(bytes).not.toHaveBeenCalled();
     expect(store.receipt(message.id)).toMatchObject({ status: 'pending', attempt_count: 1 });
@@ -305,7 +308,7 @@ describe('background collaboration delivery', () => {
   it('does not rewrite terminal input when receipt persistence fails after a successful write', async () => {
     const message = send();
     write.mockImplementationOnce(async () => {
-      vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk full after write'); });
+      spySqliteCommits().mockImplementationOnce(() => { throw new Error('disk full after write'); });
     });
     await expect(worker.run('b')).rejects.toThrow('disk full after write');
     expect(store.getMessage(message.id)?.status).toBe('pending');

@@ -71,7 +71,7 @@ export function beginCollection(doc: CollectionDocument, collectorId: string, co
   if (busy) throw new TodoError('本轮尚未结束，请等待结果或核对原终端后重试', 409, busy.collection?.revision, 'COLLECTOR_BUSY', busy.id);
   if (doc.runs.filter(run => run.collectorId === collectorId).length >= COLLECTION_LIMITS.runsPerCollector) throw new TodoError('收集记录已达上限，请先导出并清理记录', 409, undefined, 'COLLECTOR_LEDGER_FULL');
   const now = Date.now(), id = randomUUID();
-  const run: TodoRun = { id, kind: 'collect', todoId: null, collectorId, name: collector.name, config: structuredClone(config), createdAt: now, updatedAt: now,
+  const run: TodoRun = { id, kind: 'collect', todoId: null, collectorId, name: collector.name, config: cloneJsonValue(config), createdAt: now, updatedAt: now,
     status: 'launching', sessionId: null, result: '', error: '',
     trigger: { ...trigger, collectorId, runId: id, receivedAt: now, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', idempotencyKey: key },
     collection: { revision: 1, state: 'active', ...(previousRunId ? { previousRunId } : {}) } };

@@ -1,3 +1,5 @@
+import { spySqliteCommits } from '../../../tests/helpers/sqliteCommits.js';
+import { readStoredFixture, storedFixtureText, writeStoredFixture } from '../../../tests/helpers/storedState.js';
 // @vitest-environment node
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,31 +11,28 @@ beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'veymux-group-ren
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(dir, { recursive: true, force: true }); });
 const metadata = (group: { id: string; name: string; updatedAt: number }) => ({ id: group.id, name: group.name, updatedAt: group.updatedAt });
 it('does not overwrite externally changed state when reconfirming an uncertain rename receipt', () => {
-  const store = new CollaborationStore(file), group = store.save({ name: 'Original', sessionIds: [] }), original = fs.fsyncSync;
-  const failure = vi.spyOn(fs, 'fsyncSync').mockImplementation(fd => {
-    if (fs.fstatSync(fd).isDirectory()) throw new Error('directory fsync failed');
-    original(fd);
-  });
+  const store = new CollaborationStore(file), group = store.save({ name: 'Original', sessionIds: [] });
+  const failure = spySqliteCommits('after').mockImplementation(() => { throw new Error("directory fsync failed"); });
   expect(() => store.renameLocalGroup(group.id, 'Short', group.updatedAt, 'rename-key')).toThrow('directory fsync failed');
   failure.mockRestore();
-  const external = JSON.parse(fs.readFileSync(file, 'utf8')); external.groups[0].name = 'External update';
-  const bytes = JSON.stringify(external); fs.writeFileSync(file, bytes);
+  const external = readStoredFixture(file); external.groups[0].name = 'External update';
+  const bytes = JSON.stringify(external); writeStoredFixture(file,external);
   expect(() => store.renameLocalGroup(group.id, 'Short', group.updatedAt, 'rename-key')).toThrow('persisted state changed');
-  expect(fs.readFileSync(file, 'utf8')).toBe(bytes);
+  expect(storedFixtureText(file)).toBe(bytes);
 });
 it('changes only display metadata, preserves original create receipt and separates historical/current rename results after restart', () => {
   const store = new CollaborationStore(file), created = store.createEmptyLocalGroup('Long original', 'create-key');
   store.save({ id: created.id, name: created.name, sessionIds: ['fast', 'slow'] });
   store.setRole({ groupId: created.id, sessionId: 'fast', role: 'Fast' });
   store.send({ groupId: created.id, fromSessionId: 'fast', toSessionIds: ['slow'], kind: 'message', content: 'Retained', threadId: null });
-  const before = JSON.parse(fs.readFileSync(file, 'utf8')), original = structuredClone(store.getGroup(created.id)!);
+  const before = readStoredFixture(file), original = structuredClone(store.getGroup(created.id)!);
   const first = store.renameLocalGroup(created.id, ' Short ', original.updatedAt, 'rename-key');
   expect(first).toEqual({ group: first.applied, applied: { id: created.id, name: 'Short', updatedAt: expect.any(Number) }, replayed: false });
   expect(first.applied.updatedAt).toBeGreaterThan(original.updatedAt);
   expect(store.getGroup(created.id)).toEqual({ ...original, name: 'Short', updatedAt: first.applied.updatedAt });
-  const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const after = readStoredFixture(file);
   expect({ ...after, groups: before.groups, localGroupRenames: undefined }).toEqual({ ...before, localGroupRenames: undefined });
-  expect(fs.readFileSync(file, 'utf8')).not.toContain('rename-key');
+  expect(storedFixtureText(file)).not.toContain('rename-key');
   const second = store.renameLocalGroup(created.id, 'Later', first.group.updatedAt, 'later-key');
   const restarted = new CollaborationStore(file);
   expect(restarted.renameLocalGroup(created.id, 'Short', original.updatedAt, 'rename-key')).toEqual({ group: second.group, applied: first.applied, replayed: true });
@@ -57,9 +56,9 @@ it('records normalized same-name no-ops without advancing revision and rejects n
   for (const id of [group.name, group.id.slice(0, -1)]) expect(() => store.getLocalGroupMetadata(id)).toThrow(expect.objectContaining({ code: 'GROUP_NOT_FOUND' }));
 });
 it.each(['', 'bad\nname', '「bad」', 'a'.repeat(257)])('rejects invalid name %j before any write', name => {
-  const store = new CollaborationStore(file), group = store.save({ name: 'Original', sessionIds: [] }), before = fs.readFileSync(file, 'utf8');
+  const store = new CollaborationStore(file), group = store.save({ name: 'Original', sessionIds: [] }), before = storedFixtureText(file);
   expect(() => store.renameLocalGroup(group.id, name, group.updatedAt, 'key')).toThrow(expect.objectContaining({ code: 'INVALID_GROUP' }));
-  expect(fs.readFileSync(file, 'utf8')).toBe(before);
+  expect(storedFixtureText(file)).toBe(before);
 });
 it.each([null, -1, 1.2, '1', Number.MAX_SAFE_INTEGER + 1])('rejects invalid revision %j', version => {
   const store = new CollaborationStore(file), group = store.save({ name: 'Original', sessionIds: [] });
@@ -67,7 +66,7 @@ it.each([null, -1, 1.2, '1', Number.MAX_SAFE_INTEGER + 1])('rejects invalid revi
 });
 it('does not commit a half rename or notify subscribers when atomic replacement fails', () => {
   const store = new CollaborationStore(file), group = store.save({ name: 'Original', sessionIds: [] }), listener = vi.fn(); store.subscribe(listener);
-  const spy = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('rename failed'); });
+  const spy = spySqliteCommits().mockImplementationOnce(() => { throw new Error("rename failed"); });
   expect(() => store.renameLocalGroup(group.id, 'Short', group.updatedAt, 'key')).toThrow('rename failed'); spy.mockRestore();
   expect(store.getLocalGroupMetadata(group.id)).toEqual(metadata(group)); expect(listener).not.toHaveBeenCalled();
   expect(new CollaborationStore(file).getLocalGroupMetadata(group.id)).toEqual(metadata(group));
@@ -75,23 +74,21 @@ it('does not commit a half rename or notify subscribers when atomic replacement 
 });
 it('reconfirms durability after uncertain directory fsync and never repeats a rename or accepts persistent fsync failure', () => {
   const store = new CollaborationStore(file), group = store.save({ name: 'Original', sessionIds: [] }), listener = vi.fn(); store.subscribe(listener);
-  const original = fs.fsyncSync, spy = vi.spyOn(fs, 'fsyncSync').mockImplementation(fd => {
-    if (fs.fstatSync(fd).isDirectory()) throw new Error('directory fsync failed'); original(fd);
-  });
+  const spy = spySqliteCommits('after').mockImplementation(() => { throw new Error("directory fsync failed"); });
   expect(() => store.renameLocalGroup(group.id, 'Short', group.updatedAt, 'key')).toThrow('directory fsync failed');
   const applied = store.getLocalGroupMetadata(group.id); expect(applied.name).toBe('Short');
   expect(() => store.renameLocalGroup(group.id, 'Short', group.updatedAt, 'key')).toThrow('directory fsync failed');
   expect(listener).not.toHaveBeenCalled(); expect(store.getLocalGroupMetadata(group.id)).toEqual(applied); spy.mockRestore();
-  const sync = vi.spyOn(fs, 'fsyncSync');
+  const sync = spySqliteCommits();
   expect(new CollaborationStore(file).renameLocalGroup(group.id, 'Short', group.updatedAt, 'key')).toEqual({ group: applied, applied, replayed: true });
-  expect(sync).toHaveBeenCalledTimes(2);
+  expect(sync).toHaveBeenCalledTimes(1);
 });
 it.each(['remove', 'clear', 'federated'] as const)('preserves keys but refuses unavailable targets after %s/restart', operation => {
   const store = new CollaborationStore(file), group = store.save({ name: 'Original', sessionIds: [] });
   store.renameLocalGroup(group.id, 'Short', group.updatedAt, 'key');
   if (operation === 'remove') store.remove(group.id);
   else if (operation === 'clear') store.clear();
-  else { const doc = JSON.parse(fs.readFileSync(file, 'utf8')); doc.groups[0].federated = true; fs.writeFileSync(file, JSON.stringify(doc)); }
+  else { const doc = readStoredFixture(file); doc.groups[0].federated = true; writeStoredFixture(file,doc); }
   const restarted = new CollaborationStore(file);
   expect(() => restarted.renameLocalGroup(group.id, 'Short', group.updatedAt, 'key')).toThrow(expect.objectContaining({ code: 'GROUP_RENAME_TARGET_UNAVAILABLE' }));
   expect(() => restarted.getLocalGroupMetadata(group.id)).toThrow(expect.objectContaining({ code: operation === 'federated' ? 'GROUP_NOT_LOCAL' : 'GROUP_NOT_FOUND' }));
@@ -100,7 +97,7 @@ it.each(['remove', 'clear', 'federated'] as const)('preserves keys but refuses u
 it('keeps corrupt/incomplete rename journals blocked across ordinary writes and global clear', () => {
   const store = new CollaborationStore(file), group = store.save({ name: 'Original', sessionIds: [] });
   store.renameLocalGroup(group.id, 'Short', group.updatedAt, 'key');
-  const doc = JSON.parse(fs.readFileSync(file, 'utf8')); doc.localGroupRenames = { broken: null }; fs.writeFileSync(file, JSON.stringify(doc));
+  const doc = readStoredFixture(file); doc.localGroupRenames = { broken: null }; writeStoredFixture(file,doc);
   const broken = new CollaborationStore(file), revision = broken.getLocalGroupMetadata(group.id).updatedAt;
   expect(() => broken.renameLocalGroup(group.id, 'Next', revision, 'next')).toThrow(expect.objectContaining({ code: 'GROUP_RENAME_STATE_UNCONFIRMED' }));
   broken.save({ id: group.id, name: 'Other', sessionIds: [] }); broken.clear();
@@ -108,21 +105,21 @@ it('keeps corrupt/incomplete rename journals blocked across ordinary writes and 
   expect(() => restarted.renameLocalGroup(fresh.id, 'Next', fresh.updatedAt, 'next')).toThrow(expect.objectContaining({ code: 'GROUP_RENAME_STATE_UNCONFIRMED' }));
 });
 it('accepts legacy stores without a journal, rejects unreadable storage and bounds retained receipts without forgetting replay keys', () => {
-  fs.writeFileSync(file, JSON.stringify({ version: 2, groups: [], messages: [] }));
+  writeStoredFixture(file,{ version: 2, groups: [], messages: [] });
   const store = new CollaborationStore(file), group = store.save({ name: 'Original', sessionIds: [] });
   const receipt = store.renameLocalGroup(group.id, 'Short', group.updatedAt, 'key');
-  const doc = JSON.parse(fs.readFileSync(file, 'utf8')), record = Object.values(doc.localGroupRenames)[0];
+  const doc = readStoredFixture(file), record = Object.values(doc.localGroupRenames)[0];
   for (let i = 0; i < 2000; i++) doc.localGroupRenames[i.toString(16).padStart(64, '0')] = record;
-  fs.writeFileSync(file, JSON.stringify(doc)); const full = new CollaborationStore(file);
+  writeStoredFixture(file,doc); const full = new CollaborationStore(file);
   expect(() => full.renameLocalGroup(group.id, 'Next', receipt.group.updatedAt, 'next')).toThrow(expect.objectContaining({ code: 'GROUP_RENAME_LIMIT' }));
   expect(full.renameLocalGroup(group.id, 'Short', group.updatedAt, 'key').applied).toEqual(receipt.applied);
-  fs.writeFileSync(file, '{broken'); expect(() => new CollaborationStore(file).renameLocalGroup(group.id, 'Short', group.updatedAt, 'key')).toThrow(expect.objectContaining({ code: 'GROUP_RENAME_STATE_UNCONFIRMED' }));
+  fs.writeFileSync(file, '{broken'); expect(() => new CollaborationStore(file)).toThrow(/Legacy JSON changed/);
 });
 it('does not replay a structurally valid receipt whose metadata disagrees with its hashed request', () => {
   const store = new CollaborationStore(file), group = store.save({ name: 'Original', sessionIds: [] });
   store.renameLocalGroup(group.id, 'Short', group.updatedAt, 'key');
-  const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const doc = readStoredFixture(file);
   (Object.values(doc.localGroupRenames)[0] as { applied: { id: string } }).applied.id = 'different-group';
-  fs.writeFileSync(file, JSON.stringify(doc));
+  writeStoredFixture(file,doc);
   expect(() => new CollaborationStore(file).renameLocalGroup(group.id, 'Short', group.updatedAt, 'key')).toThrow(expect.objectContaining({ code: 'GROUP_RENAME_STATE_UNCONFIRMED' }));
 });

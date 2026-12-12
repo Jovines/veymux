@@ -12,8 +12,6 @@ import { createPasswordLoginRouter } from './federation/passwordLoginRoutes.js';
 import { apiAccessGate, isTrustedLocalRequest } from './utils/apiAccess.js';
 import { isEncryptedRequest } from './federation/requestContext.js';
 import { createFederationRuntime } from './federation/runtime.js';
-import { startWebTransportServer } from './federation/webTransportServer.js';
-import type { WebTransportDescriptor } from './federation/webTransportProtocol.js';
 import { RouteAccess, type RoutePrincipal } from './federation/routeAccess.js';
 import { RouteInvitationStore } from './federation/routeInvitations.js';
 import { verifyDirectTarget } from './federation/directRoutes.js';
@@ -121,7 +119,6 @@ export interface CertificateRefreshResult {
 }
 
 export interface ServerOptions {
-  quic?: boolean;
   host?: string;
   port?: number;
   httpsCertPath?: string;
@@ -553,9 +550,6 @@ export function startServer(options: ServerOptions = {}): StartServerResult {
   if (typeof app.locals.runtimeClientPath === 'string') onServerClose(startGeneratedStorageMaintenance({
     stateDirectory: path.join(homedir(), '.veymux'), clientDirectory: app.locals.runtimeClientPath,
   }));
-  let webTransport: Awaited<ReturnType<typeof startWebTransportServer>> | undefined;
-  const webTransportDescriptor = (): WebTransportDescriptor | undefined => webTransport?.descriptor();
-  onServerClose(() => webTransport?.close());
   const collaborationChannels = new Map<string, Set<CollaborationRpc>>();
   const reverseCollaboration = (id: string) => [...(collaborationChannels.get(id) ?? [])].find(rpc => !rpc.closed);
   let collaborationService: CollaborationService | undefined;
@@ -589,7 +583,6 @@ export function startServer(options: ServerOptions = {}): StartServerResult {
   const federation = createFederationRuntime(app, path.join(homedir(), '.veymux', 'federation'), {
     terminal: handleTerminalWebSocket, control: handleControlWebSocket, android: handleAndroidWebSocket, computer: handleComputerWebSocket,
   }, {
-    webTransport: webTransportDescriptor,
     sessionAttachmentDirectory: path.join(homedir(), '.veymux', 'chat-attachments'),
     restoreSharedSession: restoreSharedFederationSession,
     resolveSessionId: resolveStableFederationSessionId,
@@ -882,22 +875,6 @@ export function startServer(options: ServerOptions = {}): StartServerResult {
     const displayHost = host === '0.0.0.0' ? 'localhost' : host;
     console.log(`Veymux server running at ${scheme}://${displayHost}:${listeningPort}`);
     console.log(`Health check: ${scheme}://${displayHost}:${listeningPort}/health`);
-    if ((options.quic ?? process.env.VEYMUX_QUIC !== '0') && (scheme === 'https' || process.env.VEYMUX_PUBLIC_ORIGIN?.startsWith('https://'))) {
-      const quicPort = process.env.VEYMUX_QUIC_PORT === undefined ? listeningPort : Number(process.env.VEYMUX_QUIC_PORT);
-      void federation.then(async runtime => {
-        if (!Number.isSafeInteger(quicPort) || quicPort < 1 || quicPort > 65535) throw new Error('Invalid VEYMUX_QUIC_PORT');
-        const transport = await startWebTransportServer({
-          directory: path.join(homedir(), '.veymux', 'federation'), host: listeningHost, port: quicPort,
-          hostAllowed: isAllowedHost,
-          originAllowed: (origin, authority) => secureChannelOriginAllowed(origin, () => isUpgradeOriginAllowed(origin, authority)),
-          openAccessAllowed: (origin, authority) => !!origin && isUpgradeOriginAllowed(origin, authority),
-          accept: (duplex, context) => runtime.acceptDuplex(duplex, context),
-        });
-        if (!server.listening) { transport.close(); return; }
-        webTransport = transport;
-        console.log(`QUIC/WebTransport listening on UDP ${quicPort}; independent encrypted streams enabled`);
-      }).catch(error => console.warn('[quic] Encrypted WebSocket remains available:', error instanceof Error ? error.message : 'Transport unavailable'));
-    }
     const onboardingServerState = scheme === 'https'
       ? startOnboardingServer({ httpsPort: listeningPort, caCertPath: options.httpsCaPath,
         clientPath: app.locals.runtimeClientPath,

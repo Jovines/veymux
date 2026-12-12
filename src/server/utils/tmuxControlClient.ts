@@ -8,14 +8,37 @@ export function quoteTmuxArgument(value: string): string {
 }
 
 export function decodeTmuxBytes(value: string, encoding: BufferEncoding = 'utf8'): Buffer {
+  const len = value.length;
+  if (value.indexOf('\\') === -1) return Buffer.from(value, encoding);
+  if (encoding === 'latin1' || encoding === 'binary') {
+    const out = Buffer.allocUnsafe(len);
+    let pos = 0;
+    for (let i = 0; i < len; ) {
+      const code = value.charCodeAt(i);
+      if (code === 92 && i + 3 < len) {
+        const d1 = value.charCodeAt(i + 1) - 48;
+        const d2 = value.charCodeAt(i + 2) - 48;
+        const d3 = value.charCodeAt(i + 3) - 48;
+        if ((d1 | d2 | d3) >= 0 && d1 < 8 && d2 < 8 && d3 < 8) {
+          out[pos++] = (d1 << 6) | (d2 << 3) | d3;
+          i += 4;
+          continue;
+        }
+      }
+      out[pos++] = code & 0xff;
+      i++;
+    }
+    return out.subarray(0, pos);
+  }
   const parts: Buffer[] = [];
   let start = 0;
   const escaped = /\\([0-7]{3})/g;
   for (let match; (match = escaped.exec(value));) {
-    parts.push(Buffer.from(value.slice(start, match.index), encoding), Buffer.from([parseInt(match[1], 8)]));
+    if (match.index > start) parts.push(Buffer.from(value.slice(start, match.index), encoding));
+    parts.push(Buffer.from([parseInt(match[1], 8)]));
     start = escaped.lastIndex;
   }
-  parts.push(Buffer.from(value.slice(start), encoding));
+  if (start < len) parts.push(Buffer.from(value.slice(start), encoding));
   return Buffer.concat(parts);
 }
 
@@ -59,6 +82,7 @@ export class TmuxControlClient {
   }
 
   get pid(): number | undefined { return this.child.pid; }
+  get closed(): boolean { return this.stopped; }
   onNotification(handler: (line: string) => void) { this.notifications.add(handler); return { dispose: () => { this.notifications.delete(handler); } }; }
   onExit(handler: (error: Error) => void) { this.exits.add(handler); return { dispose: () => { this.exits.delete(handler); } }; }
 
@@ -96,10 +120,13 @@ export class TmuxControlClient {
   private feed(data: string): void {
     if (this.stopped) return;
     this.buffer += data;
-    if (Buffer.byteLength(this.buffer) > 8 * 1024 * 1024) { this.fail(new Error('TMUX_CONTROL_OUTPUT_LIMIT')); return; }
+    // Buffer holds latin1 text where 1 char === 1 byte.
+    if (this.buffer.length > 8 * 1024 * 1024) { this.fail(new Error('TMUX_CONTROL_OUTPUT_LIMIT')); return; }
+    let cursor = 0;
     let end: number;
-    while (!this.stopped && (end = this.buffer.indexOf('\n')) >= 0) {
-      const line = this.buffer.slice(0, end); this.buffer = this.buffer.slice(end + 1);
+    while (!this.stopped && (end = this.buffer.indexOf('\n', cursor)) >= 0) {
+      const line = this.buffer.slice(cursor, end);
+      cursor = end + 1;
       if (this.block) {
         if (line === `%end ${this.block.key}` || line === `%error ${this.block.key}`) {
           const block = this.block; this.block = undefined;
@@ -111,7 +138,7 @@ export class TmuxControlClient {
             this.flush();
           }
         } else {
-          this.block.bytes += Buffer.byteLength(line);
+          this.block.bytes += line.length;
           if (this.block.bytes > 8 * 1024 * 1024) { this.fail(new Error('TMUX_CONTROL_OUTPUT_LIMIT')); return; }
           if (this.block.own) this.block.lines.push(line);
         }
@@ -121,6 +148,9 @@ export class TmuxControlClient {
       if (begin) { this.block = { key: begin[1], own: (Number(begin[2]) & 1) === 1, lines: [], bytes: 0 }; continue; }
       if (line === '%exit' || line.startsWith('%exit ')) { this.fail(new Error('TMUX_CONTROL_DISCONNECTED')); return; }
       for (const handler of this.notifications) handler(line);
+    }
+    if (!this.stopped && cursor > 0) {
+      this.buffer = cursor === this.buffer.length ? '' : this.buffer.slice(cursor);
     }
   }
 

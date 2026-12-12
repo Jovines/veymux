@@ -2,7 +2,7 @@
 export interface ConnectionDiagnostics {
   endpoint: string;
   path: 'direct' | 'relay';
-  transport?: 'websocket' | 'webtransport';
+  transport?: 'websocket';
   targetPeerId: string;
   transportOpenMs: number;
   handshakeMs: number;

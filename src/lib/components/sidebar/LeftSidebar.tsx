@@ -44,7 +44,7 @@ import {
   RefreshCw as RiRefreshLine,
   Workflow as RiWorkflowLine,
 } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Droppable, Draggable, type DragStart, type DropResult, type DraggableProvidedDragHandleProps } from '@hello-pangea/dnd';
 import { Sidebar } from './Sidebar';
 import type { AgentStatus, TuiProgressReport, AgentIdentity, GitStatusReport, TmuxSessionSummary } from '../../terminal/types';
@@ -74,7 +74,7 @@ import {
 import { NewSessionComposer } from './NewSessionComposer';
 import { SidebarHeader } from './SidebarHeader';
 import { useNewSessionAgentPreference } from '../../hooks/useNewSessionAgentPreference';
-import { AgentOperationsPanel } from './AgentOperationsPanel';
+const AgentOperationsPanel = lazy(() => import('./AgentOperationsPanel').then(m => ({ default: m.AgentOperationsPanel })));
 import { SwipeToCloseSession } from './SwipeToCloseSession';
 import { RecoverableSessions } from './RecoverableSessions';
 import { CollaborationGroupActions } from './CollaborationGroupActions';
@@ -142,6 +142,8 @@ interface LeftSidebarProps {
   serverHealthState?: ServerHealthState | null;
   tmuxAvailable?: boolean;
   defaultSessionMode?: 'shell' | 'tmux';
+  workspacesEnabled?: boolean;
+  todosEnabled?: boolean;
   push?: boolean;
   pinned?: boolean;
 }
@@ -301,6 +303,8 @@ export function LeftSidebar(
     serverHealthState,
     tmuxAvailable = true,
     defaultSessionMode = 'tmux',
+    workspacesEnabled = false,
+    todosEnabled = false,
     push,
     pinned,
     recoverableTmuxSessions = [],
@@ -496,7 +500,7 @@ export function LeftSidebar(
   const refreshCollaborationGroups = useCallback(async () => {
     const refreshId = ++collaborationRefreshIdRef.current;
     try {
-      const data = await listCollaborationGroups();
+      const data = await listCollaborationGroups({ maxAgeMs: 7500 });
       if (refreshId !== collaborationRefreshIdRef.current) return;
       setRawCollaborationGroups(Array.isArray(data.groups) ? data.groups : []);
     } catch {
@@ -852,7 +856,7 @@ export function LeftSidebar(
   };
   const handleQuickLaunchDefaultAgent = () => {
     if (!newSessionAgent) return;
-    launchSession({ mode: quickLaunchMode, command: getAgentLaunchCommand(newSessionAgent.slug, newSessionAgent.command) });
+    launchSession({ mode: quickLaunchMode, command: getAgentLaunchCommand(newSessionAgent.slug, newSessionAgent.command, newSessionAgent.yoloCommand) });
   };
 
   const handleRestoreTmuxSession = (session: TmuxSessionSummary) => {
@@ -1026,13 +1030,16 @@ export function LeftSidebar(
           }`}>
             {ts?.isConnecting ? (
               <RiLoaderCircle size={compact ? 10 : 11} className="animate-spin" />
-            ) : (ts?.agent ?? getCachedAgentIdentity(session.id)) ? (
-              <AgentBrandAvatar agent={ts?.agent ?? getCachedAgentIdentity(session.id)!} size={compact ? 13 : 15} />
-            ) : session.mode === 'tmux' ? (
-              <RiLayoutGridLine size={compact ? 10 : 11} />
-            ) : (
-              <RiTerminalLine size={compact ? 10 : 11} />
-            )}
+            ) : (() => {
+              const resolvedAgent = ts?.agent ?? getCachedAgentIdentity(session.id);
+              return resolvedAgent ? (
+                <AgentBrandAvatar agent={resolvedAgent} size={compact ? 13 : 15} />
+              ) : session.mode === 'tmux' ? (
+                <RiLayoutGridLine size={compact ? 10 : 11} />
+              ) : (
+                <RiTerminalLine size={compact ? 10 : 11} />
+              );
+            })()}
             <StatusDot
               outputActive={ts?.terminalOutputActive}
               progress={ts?.tuiProgress}
@@ -1928,9 +1935,28 @@ export function LeftSidebar(
         ]}
       />
 
-      <button type="button" className="mx-2 mt-2 flex min-h-11 shrink-0 items-center gap-2.5 rounded-lg px-3 text-left text-xs text-muted-foreground hover:bg-surface-2 hover:text-foreground" onClick={() => { setNewSessionComposerOpen(false); useCollaborationNavigation.getState().openWorkspaces(); closeIfOverlay(); }}><RiWorkflowLine size={16}/><span className="font-medium">工作空间</span></button>
-
-      <TodoNavigationButton onOpen={() => { setNewSessionComposerOpen(false); useCollaborationNavigation.getState().openTodos(); closeIfOverlay(); }} />
+      {(workspacesEnabled || todosEnabled) && (
+        <div className="flex shrink-0 flex-col gap-1 px-2 pt-2 pb-1">
+          {workspacesEnabled && (
+            <button
+              type="button"
+              aria-current={mainCollaborationGroup === '__workspaces__' ? 'page' : undefined}
+              className={`flex min-h-11 w-full shrink-0 items-center gap-2.5 rounded-lg px-3 text-left text-xs transition ${
+                mainCollaborationGroup === '__workspaces__'
+                  ? 'bg-[rgb(var(--primary-rgb)/0.1)] text-primary'
+                  : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground'
+              }`}
+              onClick={() => { setNewSessionComposerOpen(false); useCollaborationNavigation.getState().openWorkspaces(); closeIfOverlay(); }}
+            >
+              <RiWorkflowLine size={16} />
+              <span className="font-medium">{t('sidebar.workspacesFeature')}</span>
+            </button>
+          )}
+          {todosEnabled && (
+            <TodoNavigationButton onOpen={() => { setNewSessionComposerOpen(false); useCollaborationNavigation.getState().openTodos(); closeIfOverlay(); }} />
+          )}
+        </div>
+      )}
 
       {/* Session list */}
       <div ref={sessionListRef} className="relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-1.5 pt-0.5 pb-1.5">
@@ -2195,9 +2221,9 @@ export function LeftSidebar(
         />
       )}
 
-      {workbenchOpen && <AgentOperationsPanel onEnterGroup={async id => { if (!await openAgentOperations(id)) throw new Error('协作组已保存，打开工作区失败，请重试'); setWorkbenchOpen(false); }} onFloatingChange={async id => { if (id) { if (!await openAgentOperations(id)) throw new Error('打开协作工作区失败'); setWorkbenchOpen(false); } }} activeSessionId={activeSessionId} defaultSessionMode={defaultSessionMode}
-        onClose={() => setWorkbenchOpen(false)} onNewSession={options => onNewSession(options)} />}
-      {Object.entries(groupPanels).map(([groupId, floating]) => <AgentOperationsPanel key={groupId}
+      {workbenchOpen && <Suspense fallback={null}><AgentOperationsPanel onEnterGroup={async id => { if (!await openAgentOperations(id)) throw new Error('协作组已保存，打开工作区失败，请重试'); setWorkbenchOpen(false); }} onFloatingChange={async id => { if (id) { if (!await openAgentOperations(id)) throw new Error('打开协作工作区失败'); setWorkbenchOpen(false); } }} activeSessionId={activeSessionId} defaultSessionMode={defaultSessionMode}
+        onClose={() => setWorkbenchOpen(false)} onNewSession={options => onNewSession(options)} /></Suspense>}
+      {Object.entries(groupPanels).map(([groupId, floating]) => <Suspense key={groupId} fallback={null}><AgentOperationsPanel
         activeSessionId={activeSessionId} initialCollaborationGroupId={groupId} initialFloating={floating} visible={!mainCollaborationGroup}
         onEnterGroup={async nextId => {
           if (nextId === groupId) { await openAgentOperations(nextId); return; }
@@ -2207,7 +2233,7 @@ export function LeftSidebar(
         }}
         onFloatingChange={next => persistFloatingPanel(groupId, next)} defaultSessionMode={defaultSessionMode}
         onClose={() => { panelIntent.current = true; setGroupPanels(current => { const next = { ...current }; delete next[groupId]; return next; }); }}
-        onNewSession={options => onNewSession(options)} />)}
+        onNewSession={options => onNewSession(options)} /></Suspense>)}
 
       {/* The composer owns the single primary action while it is open. */}
       {!newSessionComposerOpen && !recipientSelection && (

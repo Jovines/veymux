@@ -182,3 +182,89 @@ it('joins UTF-8 bytes across separate control notifications before decoding pane
   expect(output).toContain('FRAME中文🙂END');
   expect(output).not.toContain('\ufffd');
 });
+
+it('survives rapid wheel-up and wheel-down swipe bursts across copy-mode exit without ending the session', async () => {
+  const instance = await terminal();
+  const exited: Array<{ exitCode: number; signal: number | null }> = [];
+  instance.onExit(event => exited.push(event));
+  const command = "i=0; while [ $i -lt 80 ]; do printf 'LINE_%s\\n' $i; i=$((i+1)); done; printf 'BOTTOM_READY\\n'";
+  run('send-keys', '-t', 'fixture:', command, 'Enter');
+  await wait(() => run('capture-pane', '-p', '-t', 'fixture:').includes('BOTTOM_READY'));
+  const display = await instance.createDisplay(100, 30), view = screen();
+  display.onData(data => view.term.write(data));
+  await wait(() => view.text().includes('BOTTOM_READY'));
+
+  // Simulate repeated mobile touch scroll-up bursts, then scroll-down bursts past bottom.
+  await display.write('\x1b[<64;20;10M'.repeat(4));
+  await wait(() => run('display-message', '-p', '-t', 'fixture:', '#{pane_in_mode}').trim() === '1');
+  await display.write('\x1b[<65;20;10M'.repeat(12));
+  await display.write('\x1b[<65;20;10M'.repeat(8));
+  await wait(() => run('display-message', '-p', '-t', 'fixture:', '#{pane_in_mode}').trim() === '0');
+
+  expect(exited).toEqual([]);
+  expect(instance.control.closed).toBe(false);
+  await display.write("printf 'ALIVE_AFTER_SCROLL\\n'\r");
+  await wait(() => view.text().includes('ALIVE_AFTER_SCROLL'));
+  expect(exited).toEqual([]);
+  display.kill(); view.term.dispose();
+});
+
+it('ignores wheel bursts on a zero-history pane without trapping copy-mode or ending the session', async () => {
+  const instance = await terminal(), display = await instance.createDisplay(100, 30), view = screen();
+  const exited: Array<{ exitCode: number; signal: number | null }> = [];
+  instance.onExit(event => exited.push(event));
+  display.onData(data => view.term.write(data));
+  await display.write('\x1b[<64;20;10M'.repeat(4) + '\x1b[<65;20;10M'.repeat(6));
+  await display.write('\x1b[<65;20;10M'.repeat(4));
+  expect(run('display-message', '-p', '-t', 'fixture:', '#{pane_in_mode}').trim()).toBe('0');
+  expect(exited).toEqual([]);
+  await display.write("printf 'ZERO_HIST_ALIVE\\n'\r");
+  await wait(() => view.text().includes('ZERO_HIST_ALIVE'));
+  expect(exited).toEqual([]);
+  display.kill(); view.term.dispose();
+});
+
+it('translates wheel bursts to arrow keys in alternate-screen panes without mouse tracking', async () => {
+  const instance = await terminal(), display = await instance.createDisplay(100, 30), view = screen();
+  const exited: Array<{ exitCode: number; signal: number | null }> = [];
+  instance.onExit(event => exited.push(event));
+  display.onData(data => view.term.write(data));
+  const script = 'process.stdin.setRawMode(true);process.stdout.write("\\x1b[?1049hALT_READY");process.stdin.on("data",d=>{process.stdout.write("KEYS:"+Buffer.from(d).toString("hex")+" ");});';
+  const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+  run('respawn-pane', '-k', '-t', 'fixture:', `${quote(process.execPath)} -e ${quote(script)}`);
+  await wait(() => view.text().includes('ALT_READY'));
+  await display.write('\x1b[<64;20;10M'.repeat(2));
+  await wait(() => view.text().includes('1b5b41'));
+  await display.write('\x1b[<65;20;10M'.repeat(2));
+  await wait(() => view.text().includes('1b5b42'));
+  expect(exited).toEqual([]);
+  display.kill(); view.term.dispose();
+});
+
+it('attaches a passive display without resizing tmux, emits external size changes, and reclaims its previous size', async () => {
+  run('set-window-option', '-t', 'fixture:', 'window-size', 'latest');
+  const instance = await terminal();
+  const observedSizes: Array<{ cols: number; rows: number }> = [];
+  instance.onSizeChanged(size => observedSizes.push(size));
+
+  const active = await instance.createDisplay(120, 36);
+  expect(run('display-message', '-p', '-t', 'fixture:', '#{window_width}x#{window_height}').trim()).toBe('120x36');
+  expect(observedSizes).toEqual([]);
+
+  const passive = await instance.createDisplay();
+  expect(run('display-message', '-p', '-t', 'fixture:', '#{window_width}x#{window_height}').trim()).toBe('120x36');
+
+  // A second tmux client shrinks the window; the first control client observes it.
+  const external = await terminal();
+  await external.resizeAsync(57, 28);
+  await wait(() => run('display-message', '-p', '-t', 'fixture:', '#{window_width}x#{window_height}').trim() === '57x28');
+  await wait(() => observedSizes.some(size => size.cols === 57 && size.rows === 28));
+
+  // Reclaiming the exact previous dimensions must still resize tmux back.
+  await instance.resizeAsync(120, 36);
+  expect(run('display-message', '-p', '-t', 'fixture:', '#{window_width}x#{window_height}').trim()).toBe('120x36');
+
+  passive.kill();
+  active.kill();
+  external.kill();
+});

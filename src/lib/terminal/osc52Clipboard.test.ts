@@ -27,7 +27,7 @@ it.each(['\x07', '\x1b\\', '\x9c'])('program copy reaches the client native clip
   const { terminal, nativeWrite } = setup();
   const webWrite = vi.fn(async () => { throw new Error('user gesture required'); });
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: webWrite } });
-  const text = 'QUIC／HTTP/3、WebTransport 中文🙂\nnext line';
+  const text = '终端中文剪贴板🙂\nnext line';
   const sequence = `\x1b]52;c;${encode(text)}${end}`;
   for (let split = 1; split < sequence.length; split++) {
     nativeWrite.mockClear();

@@ -16,7 +16,7 @@ vi.mock('../../federation/browserIntegration', async original => ({
 const fixture = vi.hoisted(() => ({ text: '', failure: false, resources: {} as Record<string, { body: string; type: string }> }));
 vi.mock('../../terminal/api', async original => ({
   ...await original<typeof import('../../terminal/api')>(),
-  readFileContent: async (path: string) => ({ path, content: fixture.text, size: fixture.text.length }),
+  readFileContent: async (path: string) => ({ path, content: fixture.text, size: fixture.text.length, binary: path.endsWith('.wav') }),
   cancelIoSlot: vi.fn(),
   getSettings: async () => ({}),
 }));
@@ -49,6 +49,19 @@ beforeEach(async () => {
   window.localStorage.setItem('secret', 'parent-secret');
   fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
+    if (url.includes('/api/terminal/fs/download')) {
+      if (fixture.failure) return Response.json({ error: '连接已断开' }, { status: 503 });
+      // A short, valid silent WAV exercises a real browser media decoder.
+      const samples = 8000;
+      const data = new ArrayBuffer(44 + samples * 2);
+      const view = new DataView(data);
+      const ascii = (offset: number, value: string) => [...value].forEach((c, i) => view.setUint8(offset + i, c.charCodeAt(0)));
+      ascii(0, 'RIFF'); view.setUint32(4, 36 + samples * 2, true); ascii(8, 'WAVEfmt ');
+      view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+      view.setUint32(24, 8000, true); view.setUint32(28, 16000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+      ascii(36, 'data'); view.setUint32(40, samples * 2, true);
+      return new Response(data, { headers: { 'Content-Type': 'audio/wav' } });
+    }
     if (!url.includes('/api/terminal/fs/preview/')) return Response.json({});
     if (fixture.failure) throw new Error('连接已断开');
     if (!url.includes(token)) return new Response(null, { status: 302, headers: { location: url.replace('/preview/', `/preview/${token}/`) } });
@@ -74,6 +87,29 @@ async function loaded() {
   await expect.poll(() => document.querySelector('iframe')?.getAttribute('src'), { timeout: 10000 }).toContain('/preview-shell.html#');
   await expect.poll(async () => (await commands.filePreviewAction('state'))?.storage, { timeout: 10000 }).toBe('review,enabled,private');
 }
+for (const layout of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+  it(`plays a WAV file in the conversation preview at ${layout.width}×${layout.height}`, async () => {
+    await page.viewport(layout.width, layout.height); mount(true, '/tmp/review/audio.wav');
+    await expect.poll(() => document.querySelector('audio'), { timeout: 10000 }).not.toBeNull();
+    const audio = document.querySelector('audio')!;
+    expect(audio.controls).toBe(true);
+    expect(audio.src.startsWith('blob:')).toBe(true);
+    await expect.poll(() => audio.readyState, { timeout: 10000 }).toBeGreaterThan(0);
+    await userEvent.click(audio);
+    await audio.play();
+    await expect.poll(() => audio.currentTime).toBeGreaterThan(0);
+    await page.getByRole('button', { name: '关闭文件预览', exact: true }).click();
+    expect(audio.paused).toBe(true);
+  });
+}
+it('retries a disconnected audio preview', async () => {
+  fixture.failure = true;
+  mount(true, '/tmp/review/audio.wav');
+  await expect.element(page.getByText('连接已断开')).toBeVisible();
+  fixture.failure = false;
+  await page.getByRole('button', { name: '重试' }).click();
+  await expect.poll(() => document.querySelector('audio'), { timeout: 10000 }).not.toBeNull();
+});
 for (const layout of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }, { width: 320, height: 568 }, { width: 568, height: 320 }]) {
   it(`reads and interacts with HTML at ${layout.width}×${layout.height} without duplicate headers or overflow`, async () => {
     await page.viewport(layout.width, layout.height); mount(); await loaded();

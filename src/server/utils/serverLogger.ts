@@ -129,6 +129,11 @@ export function startVeymuxLogMaintenance(): () => void {
   };
 }
 
+let veymuxDirEnsured = false;
+const pendingLogLines = new Map<string, { lines: string[]; maxBytes: number }>();
+const bytesSinceRotateCheck = new Map<string, number>();
+const ROTATE_CHECK_STEP_BYTES = 64 * 1024;
+
 async function rotateIfNeeded(filePath: string, maxBytes: number): Promise<void> {
   if (rotateInProgress.has(filePath)) return;
   rotateInProgress.add(filePath);
@@ -138,6 +143,7 @@ async function rotateIfNeeded(filePath: string, maxBytes: number): Promise<void>
     const rotatedPath = `${filePath}.1`;
     await fs.promises.rm(rotatedPath, { force: true }).catch(() => undefined);
     await fs.promises.rename(filePath, rotatedPath).catch(() => undefined);
+    bytesSinceRotateCheck.set(filePath, 0);
     scheduleLogBudgetMaintenance();
   } finally {
     rotateInProgress.delete(filePath);
@@ -145,13 +151,33 @@ async function rotateIfNeeded(filePath: string, maxBytes: number): Promise<void>
 }
 
 function enqueueWrite(filePath: string, line: string, maxBytes: number): void {
+  const existing = pendingLogLines.get(filePath);
+  if (existing) {
+    existing.lines.push(line);
+    if (maxBytes < existing.maxBytes) existing.maxBytes = maxBytes;
+    return;
+  }
+  pendingLogLines.set(filePath, { lines: [line], maxBytes });
   const previous = writeChains.get(filePath) ?? Promise.resolve();
   const next = previous
     .catch(() => undefined)
     .then(async () => {
-      await fs.promises.mkdir(VEYMUX_DIR, { recursive: true });
-      await rotateIfNeeded(filePath, maxBytes);
-      await fs.promises.appendFile(filePath, line, 'utf8');
+      const batch = pendingLogLines.get(filePath);
+      if (!batch) return;
+      pendingLogLines.delete(filePath);
+      const payload = batch.lines.join('');
+      if (!veymuxDirEnsured) {
+        await fs.promises.mkdir(VEYMUX_DIR, { recursive: true });
+        veymuxDirEnsured = true;
+      }
+      const accumulated = (bytesSinceRotateCheck.get(filePath) ?? ROTATE_CHECK_STEP_BYTES) + Buffer.byteLength(payload);
+      if (accumulated >= ROTATE_CHECK_STEP_BYTES || accumulated >= batch.maxBytes) {
+        bytesSinceRotateCheck.set(filePath, 0);
+        await rotateIfNeeded(filePath, batch.maxBytes);
+      } else {
+        bytesSinceRotateCheck.set(filePath, accumulated);
+      }
+      await fs.promises.appendFile(filePath, payload, 'utf8');
     })
     .catch(() => undefined);
   writeChains.set(filePath, next);

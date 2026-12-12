@@ -24,9 +24,19 @@ export function sessionChatRoutes(options: {
     const principal = `webchat-${createHash('sha256').update(subject).digest('hex').slice(0, 48)}`;
     return { session, principal };
   };
+  const chatRevisionCache = new Map<string, string>();
   router.get('/:sessionId/chat', (req, res) => {
     const ctx = context(req);
     if (!ctx) { res.status(404).json({ error: '会话不可用，请刷新连接' }); return; }
+    const fullAccess = hasEncryptedServiceAccess(req);
+    const agentKey = ctx.session.agent ? `${ctx.session.agent.slug}:${ctx.session.agent.displayName || ''}` : 'none';
+    const fastKey = `${options.store.version}:${ctx.session.sessionId}:${fullAccess ? '1' : '0'}:${agentKey}:${String(req.query.limit ?? '')}:${String(req.query.before ?? '')}:${String(req.query.after ?? '')}:${String(req.query.around ?? '')}:${String(req.query.replyContext ?? '')}:${String(req.query.requestId ?? '')}`;
+    const cachedRevision = chatRevisionCache.get(fastKey);
+    if (cachedRevision && req.query.revision === cachedRevision) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ unchanged: true, revision: cachedRevision });
+      return;
+    }
     const { messages: visible } = sessionChatHistory(options.store, ctx.session.sessionId);
     const paged = req.query.limit !== undefined;
     const limit = paged ? Number(req.query.limit) : 500;
@@ -63,6 +73,8 @@ export function sessionChatRoutes(options: {
     const confirmedRequestId = paged && typeof requestId === 'string' && visible.some(message => !message.toPrincipalId && message.idempotencyKey === requestId) ? requestId : undefined;
     const payload = { chatIndex: sessionChatIndex(options.store, ctx.session.sessionId), messages, ...(updates ? { updates } : {}), ...(page ? { page, replyPending, ...(confirmedRequestId ? { confirmedRequestId } : {}) } : {}), agentAvailable: !!ctx.session.agent, agent: ctx.session.agent ? { slug: ctx.session.agent.slug, displayName: ctx.session.agent.displayName || ctx.session.agent.slug } : null };
     const revision = createHash('sha256').update(JSON.stringify(payload)).digest('base64url');
+    if (chatRevisionCache.size >= 256) chatRevisionCache.clear();
+    chatRevisionCache.set(fastKey, revision);
     res.setHeader('Cache-Control', 'no-store');
     // A JSON acknowledgement works inside the encrypted transport and keeps
     // older clients compatible; no HTTP cache contains conversation bodies.

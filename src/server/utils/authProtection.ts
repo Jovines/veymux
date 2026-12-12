@@ -1,15 +1,15 @@
+import { readSqliteValue, writeSqliteValue, removeSqliteValue, getSqliteValueToken } from './sqliteValue.js';
 import crypto from 'crypto';
 import { isEncryptedRequest } from '../federation/requestContext.js';
 import { EventEmitter } from 'events';
-import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { Request, Response, NextFunction } from 'express';
 import { getCookieSecurityOptions } from './cookieSecurity.js';
 
 // Auth state lives under ~/.veymux/. We keep two separate files:
-//   - auth.json:          password hash (mode 0600). Presence enables auth.
-//   - auth-sessions.json: active session token hashes (mode 0600). Persisted so
+//   - auth.json.sqlite:   password verifier (mode 0600). Valid state enables auth.
+//   - auth-sessions.json.sqlite: active session token hashes (mode 0600), so
 //                         clients survive a server restart without re-login.
 const AUTH_DIR = path.join(os.homedir(), '.veymux');
 const AUTH_FILE = path.join(AUTH_DIR, 'auth.json');
@@ -65,24 +65,7 @@ interface AttemptRecord {
 }
 const loginAttempts = new Map<string, AttemptRecord>();
 
-function ensureAuthDir(): void {
-  if (!fs.existsSync(AUTH_DIR)) {
-    fs.mkdirSync(AUTH_DIR, { recursive: true, mode: 0o700 });
-  }
-}
 
-function writeFileSecure(filePath: string, content: string): void {
-  ensureAuthDir();
-  const temporary = `${filePath}.${crypto.randomBytes(8).toString('hex')}.tmp`;
-  try {
-    fs.writeFileSync(temporary, content, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
-    fs.renameSync(temporary, filePath);
-  } finally {
-    fs.rmSync(temporary, { force: true });
-  }
-  // Best-effort chmod in case the file already existed with looser perms.
-  try { fs.chmodSync(filePath, 0o600); } catch { /* ignore */ }
-}
 
 function scryptHashSync(password: string, salt: Buffer): Buffer {
   return crypto.scryptSync(password, salt, SCRYPT_KEY_LEN, {
@@ -159,20 +142,57 @@ export function isEnvPasswordSet(): boolean {
   return getEnvPassword() !== null;
 }
 
+let cachedAuthToken: string | null = null;
+let cachedAuthFile: AuthFile | null = null;
+let cachedAuthRawExists = false;
+let cachedAuthFingerprint: { verifier: string; hash: string } | null = null;
+let authMutationSeq = 0;
+
+export function getAuthMutationVersion(): number {
+  return authMutationSeq;
+}
+
+function refreshAuthCache(): void {
+  const token = getSqliteValueToken(AUTH_FILE);
+  if (token === cachedAuthToken) return;
+  const raw = readSqliteValue<Partial<AuthFile>>(AUTH_FILE);
+  cachedAuthToken = getSqliteValueToken(AUTH_FILE);
+  cachedAuthRawExists = raw !== null;
+  if (
+    raw &&
+    raw.version === 1 &&
+    typeof raw.passwordHash === 'string' &&
+    /^scrypt\$[0-9a-f]{32}\$[0-9a-f]{128}$/.test(raw.passwordHash)
+  ) {
+    cachedAuthFile = {
+      version: 1,
+      passwordHash: raw.passwordHash,
+      passwordLength: typeof raw.passwordLength === 'number' ? raw.passwordLength : undefined,
+      createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : Date.now(),
+    };
+  } else {
+    cachedAuthFile = null;
+  }
+}
+
 /** Server-only input for password-authenticated encrypted bootstrap. Never serialize this value. */
 export function getPasswordVerifier(): string | null {
   return getEnvPasswordHash() ?? readAuthFile()?.passwordHash ?? null;
 }
 export function getPasswordCredentialFingerprint(): string | null {
   const verifier = getPasswordVerifier();
-  return verifier ? crypto.createHash('sha256').update(verifier).digest('hex') : null;
+  if (!verifier) return null;
+  if (cachedAuthFingerprint && cachedAuthFingerprint.verifier === verifier) return cachedAuthFingerprint.hash;
+  const hash = crypto.createHash('sha256').update(verifier).digest('hex');
+  cachedAuthFingerprint = { verifier, hash };
+  return hash;
 }
 
 export function isAuthEnabled(): boolean {
   if (getEnvPassword()) return true;
   try {
-    fs.statSync(AUTH_FILE);
-    return true;
+    refreshAuthCache();
+    return cachedAuthRawExists;
   } catch (error) {
     // Only a missing file disables auth. I/O and permission failures must not
     // turn an authenticated terminal into an anonymous one.
@@ -182,17 +202,8 @@ export function isAuthEnabled(): boolean {
 
 export function readAuthFile(): AuthFile | null {
   try {
-    if (!fs.existsSync(AUTH_FILE)) return null;
-    const raw = fs.readFileSync(AUTH_FILE, 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<AuthFile>;
-    if (parsed.version !== 1 || typeof parsed.passwordHash !== 'string' ||
-        !/^scrypt\$[0-9a-f]{32}\$[0-9a-f]{128}$/.test(parsed.passwordHash)) return null;
-    return {
-      version: 1,
-      passwordHash: parsed.passwordHash,
-      passwordLength: typeof parsed.passwordLength === 'number' ? parsed.passwordLength : undefined,
-      createdAt: typeof parsed.createdAt === 'number' ? parsed.createdAt : Date.now(),
-    };
+    refreshAuthCache();
+    return cachedAuthFile ? { ...cachedAuthFile } : null;
   } catch {
     return null;
   }
@@ -200,13 +211,19 @@ export function readAuthFile(): AuthFile | null {
 
 export function writeAuthFile(passwordHash: string, passwordLength?: number): void {
   const payload: AuthFile = { version: 1, passwordHash, createdAt: Date.now(), passwordLength };
-  writeFileSecure(AUTH_FILE, JSON.stringify(payload, null, 2));
+  writeSqliteValue(AUTH_FILE, payload);
+  cachedAuthToken = null;
+  cachedAuthFingerprint = null;
+  authMutationSeq++;
 }
 
 export function clearAuthFile(): void {
   try {
-    if (fs.existsSync(AUTH_FILE)) fs.rmSync(AUTH_FILE, { force: true });
+    removeSqliteValue(AUTH_FILE);
   } catch { /* ignore */ }
+  cachedAuthToken = null;
+  cachedAuthFingerprint = null;
+  authMutationSeq++;
   // Clearing the password also invalidates all existing sessions.
   sessionsLoaded = true;
   sessions.clear();
@@ -218,9 +235,8 @@ function loadSessionsIfNeeded(): void {
   if (sessionsLoaded) return;
   sessionsLoaded = true;
   try {
-    if (!fs.existsSync(SESSIONS_FILE)) return;
-    const raw = fs.readFileSync(SESSIONS_FILE, 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<SessionsFile>;
+    const parsed = readSqliteValue<Partial<SessionsFile>>(SESSIONS_FILE);
+    if (!parsed) return;
     if (parsed.version !== 2 || !Array.isArray(parsed.sessions)) return;
     const now = Date.now();
     for (const record of parsed.sessions) {
@@ -244,7 +260,7 @@ function persistSessions(): void {
   // Revocations must reach disk before logout succeeds; a debounce could
   // resurrect the session if the server restarts immediately after logout.
   const payload: SessionsFile = { version: 2, sessions: Array.from(sessions.values()) };
-  writeFileSecure(SESSIONS_FILE, JSON.stringify(payload, null, 2));
+  writeSqliteValue(SESSIONS_FILE, payload);
 }
 
 function pruneExpiredSessions(): void {
@@ -297,7 +313,7 @@ export function isSessionValid(token: string | undefined, touch = false): boolea
     const now = Date.now();
     // Coalesce subsecond HTTP/input bursts, while persisting every new visit
     // before replying. Also immediately upgrade still-valid shorter sessions.
-    if (now - record.lastUsedAt >= 1000 || record.expiresAt - record.lastUsedAt < SESSION_TTL_MS) {
+    if (now - record.lastUsedAt >= 30_000 || record.expiresAt - record.lastUsedAt < SESSION_TTL_MS) {
       record.lastUsedAt = now;
       record.expiresAt = now + SESSION_TTL_MS;
       persistSessions();
@@ -384,7 +400,7 @@ export function renewSessionMiddleware(req: Request, res: Response, next: NextFu
 }
 
 // Middleware factory: blocks the request with 401 unless either auth is
-// disabled (no auth.json) or the request carries a valid session cookie.
+// disabled (no stored verifier) or the request carries a valid session cookie.
 // Bypass paths are public (login/status/health/static).
 export function requireAuth(options?: { bypass?: (req: Request) => boolean }) {
   return (req: Request, res: Response, next: NextFunction) => {

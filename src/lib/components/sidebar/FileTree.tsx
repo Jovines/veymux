@@ -1270,7 +1270,8 @@ function FileTreeContent({ rootPath, onFileSelect, directoriesOnly = false, onPa
   const hydrateHideGitIgnoredRoots = useSidebarStore((s) => s.hydrateHideGitIgnoredRoots);
   const hideGitIgnored = useSidebarStore((s) => Boolean(s.hideGitIgnoredRoots[rootPath]));
   const hideGitIgnoredRootsHydrated = useSidebarStore((s) => s.hideGitIgnoredRootsHydrated);
-  const gitIgnoreExceptionsKey = useSidebarStore((s) => JSON.stringify(s.gitIgnoreExceptions[rootPath] ?? []));
+  const gitIgnoreExceptionsList = useSidebarStore((s) => s.gitIgnoreExceptions[rootPath]);
+  const gitIgnoreExceptionsKey = useMemo(() => (gitIgnoreExceptionsList?.length ? JSON.stringify(gitIgnoreExceptionsList) : '[]'), [gitIgnoreExceptionsList]);
   const invalidateDirectoryCache = useFileTreeCache((s) => s.invalidateDirectoryCache);
   const listingKey = `${rootPath}:${rootSortMode}:${showHiddenFiles}:${hideGitIgnored}:${gitIgnoreExceptionsKey}`;
   const [readyListing, setReadyListing] = useState('');

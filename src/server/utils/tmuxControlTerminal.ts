@@ -4,13 +4,13 @@ import type { AttachedPty } from './terminalClientAttachment.js';
 
 interface Pane {
   id: string; left: number; top: number; width: number; height: number; active: boolean;
-  x: number; y: number; cursor: boolean; inMode: boolean; scroll: number;
-  mouse: boolean; mouseMode: number; applicationCursor: boolean; paste: boolean; lines: string[];
+  x: number; y: number; cursor: boolean; inMode: boolean; scroll: number; history: number;
+  mouse: boolean; mouseMode: number; alternate: boolean; applicationCursor: boolean; paste: boolean; lines: string[];
 }
 const paneFields = ['pane_id', 'pane_left', 'pane_top', 'pane_width', 'pane_height', 'pane_active',
   'cursor_x', 'cursor_y', 'cursor_flag', 'pane_in_mode', 'scroll_position', 'mouse_any_flag',
   'keypad_cursor_flag', 'bracketed_paste_flag', 'window_width', 'window_height', 'status', 'status-position',
-  'copy_cursor_x', 'copy_cursor_y', 'mouse_all_flag', 'mouse_button_flag'];
+  'copy_cursor_x', 'copy_cursor_y', 'mouse_all_flag', 'mouse_button_flag', 'alternate_on', 'history_size'];
 const format = paneFields.map(field => `#{${field}}`).join('\t');
 const safeText = (text: string) => text.replace(/[\x00-\x1f\x7f-\x9f]/g, '');
 
@@ -96,6 +96,7 @@ export class TmuxControlTerminal {
   private dirty = false;
   private timer?: ReturnType<typeof setTimeout>;
   private rendering?: Promise<void>;
+  private renderRetries = 0;
   private input: Promise<void> = Promise.resolve();
   private stopped = false;
   private cols = 80;
@@ -109,6 +110,10 @@ export class TmuxControlTerminal {
   private prefixPending = false;
   private statusOffset = 0;
   private sessionChanges = new Set<(name: string) => void>();
+  private sizeChanges = new Set<(size: { cols: number; rows: number }) => void>();
+  private renderedCols = 0;
+  private renderedRows = 0;
+  private managedResizeDepth = 0;
   private prompt?: { kind: 'command' | 'window' | 'session'; text: string; failed?: boolean };
 
   private constructor(readonly control: TmuxControlClient, public target: string) {
@@ -116,7 +121,7 @@ export class TmuxControlTerminal {
     control.onExit(() => {
       this.stopped = true; clearTimeout(this.timer);
       for (const handler of this.exits) handler({ exitCode: 1, signal: null });
-      this.displays.clear(); this.data.clear(); this.paneOutput.clear(); this.exits.clear(); this.sessionChanges.clear();
+      this.displays.clear(); this.data.clear(); this.paneOutput.clear(); this.exits.clear(); this.sessionChanges.clear(); this.sizeChanges.clear();
     });
   }
 
@@ -141,6 +146,7 @@ export class TmuxControlTerminal {
   onPaneOutput(handler: (data: string, pane: string) => void) { this.paneOutput.add(handler); return { dispose: () => { this.paneOutput.delete(handler); } }; }
   onExit(handler: (event: { exitCode: number; signal: number | null }) => void) { this.exits.add(handler); return { dispose: () => { this.exits.delete(handler); } }; }
   onSessionChanged(handler: (name: string) => void) { this.sessionChanges.add(handler); return { dispose: () => { this.sessionChanges.delete(handler); } }; }
+  onSizeChanged(handler: (size: { cols: number; rows: number }) => void) { this.sizeChanges.add(handler); return { dispose: () => { this.sizeChanges.delete(handler); } }; }
   kill(): void { this.control.close(); }
   pause(): void { /* Keep draining the control channel; only a viewer may lag. */ }
   resume(): void { this.invalidate(); }
@@ -148,7 +154,8 @@ export class TmuxControlTerminal {
   write(data: string): Promise<void> {
     const records = this.keys.push(data);
     const operation = this.input.then(async () => {
-      for (const record of records) {
+      for (let i = 0; i < records.length; i++) {
+        const record = records[i];
         if (record.keys) {
           let direct: string[] = [];
           const flush = async () => {
@@ -181,11 +188,23 @@ export class TmuxControlTerminal {
           await this.control.command(['send-keys', '-H', '-t', this.paneTarget,
             ...Array.from(record.bytes.subarray(at, at + 1024), byte => byte.toString(16).padStart(2, '0'))]);
         }
-        if (record.mouse) await this.mouse(record.mouse);
+        if (record.mouse) {
+          const batch: number[][] = [record.mouse];
+          while (i + 1 < records.length && records[i + 1].mouse && !records[i + 1].keys && !records[i + 1].bytes) {
+            batch.push(records[++i].mouse!);
+          }
+          await this.sendMouseBatch(batch);
+        }
       }
       this.invalidate(true);
     });
-    this.input = operation.catch(() => { this.kill(); });
+    this.input = operation.catch(error => {
+      if (this.isRecoverableCommandError(error)) {
+        this.invalidate();
+        return;
+      }
+      this.kill();
+    });
     return operation;
   }
 
@@ -194,17 +213,39 @@ export class TmuxControlTerminal {
     await this.refresh();
   }
 
-  resize(cols: number, rows: number): void { void this.resizeAsync(cols, rows).catch(() => this.kill()); }
+  resize(cols: number, rows: number): void {
+    void this.resizeAsync(cols, rows).catch(error => {
+      if (this.isRecoverableCommandError(error) || (error instanceof Error && error.message === 'Invalid terminal dimensions')) {
+        if (!this.stopped && !this.control.closed) this.invalidate();
+        return;
+      }
+      this.kill();
+    });
+  }
   async resizeAsync(cols: number, rows: number): Promise<void> {
     if (![cols, rows].every(n => Number.isSafeInteger(n) && n > 0 && n <= 1000)) throw new Error('Invalid terminal dimensions');
-    await this.control.command(['refresh-client', '-f', '!ignore-size']);
-    await this.control.command(['refresh-client', '-C', `${cols},${rows}`]);
-    this.cols = cols; this.rows = rows;
-    await this.refresh();
+    this.managedResizeDepth += 1;
+    try {
+      await this.control.command(['refresh-client', '-f', '!ignore-size']);
+      await this.control.command(['refresh-client', '-C', `${cols},${rows}`]);
+      this.cols = cols; this.rows = rows;
+      await this.refresh();
+      // Under window-size=latest, if another tmux client took over while this
+      // control client still held the same dimensions, refresh-client -C alone
+      // can be a no-op. Reclaim client activity once and re-apply.
+      if (this.cols !== cols || this.rows !== rows) {
+        await this.runRecoverable(['switch-client', '-t', this.target]);
+        await this.control.command(['refresh-client', '-C', `${cols},${rows}`]);
+        await this.refresh();
+      }
+    } finally {
+      this.managedResizeDepth -= 1;
+    }
   }
 
-  async createDisplay(cols: number, rows: number): Promise<AttachedPty> {
-    await this.resizeAsync(cols, rows);
+  async createDisplay(cols?: number, rows?: number): Promise<AttachedPty> {
+    if (cols !== undefined && rows !== undefined) await this.resizeAsync(cols, rows);
+    else await this.refresh();
     let closed = false;
     const subscriptions = new Set<(data: string) => void>();
     const exitSubscriptions = new Set<(event: { exitCode: number; signal: number | null }) => void>();
@@ -264,7 +305,13 @@ export class TmuxControlTerminal {
     if (this.timer || this.rendering) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      void this.refresh().catch(() => this.kill());
+      void this.refresh().catch(error => {
+        if (this.isRecoverableCommandError(error)) {
+          this.scheduleRenderRetry();
+          return;
+        }
+        this.kill();
+      });
     }, this.urgent ? 0 : 32);
     this.timer.unref();
   }
@@ -295,9 +342,9 @@ export class TmuxControlTerminal {
       statusTop = f[17] === 'top'; this.cols = n[14]; this.rows = n[15] + statusRows;
       panes.push({ id: f[0], left: n[1], top: n[2], width: n[3], height: n[4], active: f[5] === '1',
         x: f[9] === '1' ? Number(f[18]) || 0 : n[6], y: f[9] === '1' ? Number(f[19]) || 0 : n[7],
-        cursor: f[8] === '1', inMode: f[9] === '1', scroll: Number(f[10]) || 0,
+        cursor: f[8] === '1', inMode: f[9] === '1', scroll: Number(f[10]) || 0, history: Number(f[23]) || 0,
         mouse: f[11] === '1', mouseMode: f[20] === '1' ? 1003 : f[21] === '1' ? 1002 : 1000,
-        applicationCursor: f[12] === '1', paste: f[13] === '1', lines: [] });
+        alternate: f[22] === '1', applicationCursor: f[12] === '1', paste: f[13] === '1', lines: [] });
     }
     // The same persistent connection performs captures; no per-frame fork.
     for (const pane of panes) {
@@ -371,7 +418,14 @@ export class TmuxControlTerminal {
       return this.previous.get(key) !== value;
     }).map(([, value]) => value).join('');
     this.previous = next; this.layoutKey = layoutKey;
+    this.renderRetries = 0;
+    const sizeChanged = this.renderedCols > 0 && (this.renderedCols !== this.cols || this.renderedRows !== this.rows);
+    this.renderedCols = this.cols;
+    this.renderedRows = this.rows;
     for (const handler of this.displays) handler(start + (full ? '\x1b[H\x1b[2J' : '') + scrolling + changed + end);
+    if (sizeChanged && this.managedResizeDepth === 0) {
+      for (const handler of this.sizeChanges) handler({ cols: this.cols, rows: this.rows });
+    }
   }
 
   private capture(pane: Pane): Promise<string> {
@@ -403,17 +457,106 @@ export class TmuxControlTerminal {
     this.invalidate();
   }
 
-  private async mouse([button, x, y, release]: number[]): Promise<void> {
-    y -= this.statusOffset;
-    const pane = this.panes.find(p => x > p.left && x <= p.left + p.width && y > p.top && y <= p.top + p.height);
-    if (!pane) return;
-    if (!pane.active && !(button & 32) && !(button & 64) && !release) await this.control.command(['select-pane', '-t', pane.id]);
-    if (pane.mouse && !pane.inMode) {
-      const bytes = Buffer.from(`\x1b[<${button};${x - pane.left};${y - pane.top}${release ? 'm' : 'M'}`);
-      await this.control.command(['send-keys', '-H', '-t', pane.id, ...Array.from(bytes, byte => byte.toString(16))]);
-    } else if (button & 64) {
-      if (!pane.inMode && !(button & 1)) await this.control.command(['copy-mode', '-e', '-t', pane.id]);
-      if (pane.inMode || !(button & 1)) await this.control.command(['send-keys', '-X', '-t', pane.id, '-N', '3', button & 1 ? 'scroll-down' : 'scroll-up']);
+  private isRecoverableCommandError(error: unknown): boolean {
+    if (this.stopped || this.control.closed) return false;
+    const message = error instanceof Error ? error.message : String(error);
+    return message === 'TMUX_CONTROL_COMMAND_FAILED' || message === 'TMUX_CONTROL_QUEUE_FULL';
+  }
+
+  private async runRecoverable(args: string[]): Promise<boolean> {
+    try {
+      await this.control.command(args);
+      return true;
+    } catch (error) {
+      if (this.isRecoverableCommandError(error)) {
+        this.invalidate();
+        return false;
+      }
+      throw error;
+    }
+  }
+
+  private scheduleRenderRetry(): void {
+    if (this.stopped || this.control.closed) return;
+    if (this.renderRetries >= 5) { this.kill(); return; }
+    this.renderRetries += 1;
+    const delay = Math.min(50 * (2 ** (this.renderRetries - 1)), 800);
+    this.dirty = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      void this.refresh().catch(error => {
+        if (this.isRecoverableCommandError(error)) { this.scheduleRenderRetry(); return; }
+        this.kill();
+      });
+    }, delay);
+    this.timer.unref();
+  }
+
+  private async sendMouseBatch(events: number[][]): Promise<void> {
+    let i = 0;
+    while (i < events.length) {
+      const [button, x, rawY, release] = events[i];
+      const y = rawY - this.statusOffset;
+      const pane = this.panes.find(p => x > p.left && x <= p.left + p.width && y > p.top && y <= p.top + p.height);
+      if (!pane) { i++; continue; }
+      if (!pane.active && !(button & 32) && !(button & 64) && !release) {
+        await this.runRecoverable(['select-pane', '-t', pane.id]);
+      }
+      if (pane.mouse && !pane.inMode) {
+        const chunks: Buffer[] = [];
+        while (i < events.length) {
+          const [b, ex, erawY, erel] = events[i];
+          const ey = erawY - this.statusOffset;
+          if (!(ex > pane.left && ex <= pane.left + pane.width && ey > pane.top && ey <= pane.top + pane.height)) break;
+          chunks.push(Buffer.from(`\x1b[<${b};${ex - pane.left};${ey - pane.top}${erel ? 'm' : 'M'}`));
+          i++;
+        }
+        const bytes = Buffer.concat(chunks);
+        for (let at = 0; at < bytes.length; at += 1024) {
+          await this.runRecoverable([
+            'send-keys', '-H', '-t', pane.id,
+            ...Array.from(bytes.subarray(at, at + 1024), byte => byte.toString(16).padStart(2, '0')),
+          ]);
+        }
+        continue;
+      }
+      if (button & 64) {
+        const down = Boolean(button & 1);
+        let ticks = 0;
+        while (i < events.length) {
+          const [b, ex, erawY, erel] = events[i];
+          const ey = erawY - this.statusOffset;
+          if (!(b & 64) || Boolean(b & 1) !== down) break;
+          if (!(ex > pane.left && ex <= pane.left + pane.width && ey > pane.top && ey <= pane.top + pane.height)) break;
+          if (!erel) ticks++;
+          i++;
+        }
+        if (ticks === 0) continue;
+        const lines = Math.min(ticks * 3, 1000);
+        if (pane.alternate && !pane.inMode) {
+          await this.runRecoverable(['send-keys', '-t', pane.id, '-N', String(lines), down ? 'Down' : 'Up']);
+          continue;
+        }
+        if (!down) {
+          if (!pane.inMode) {
+            if (pane.history <= 0) continue;
+            if (!(await this.runRecoverable(['copy-mode', '-e', '-t', pane.id]))) continue;
+            pane.inMode = true;
+          }
+          if (!(await this.runRecoverable(['send-keys', '-X', '-t', pane.id, '-N', String(lines), 'scroll-up']))) {
+            pane.inMode = false;
+          }
+        } else if (pane.inMode) {
+          // copy-mode -e exits automatically at the bottom; trailing wheel-down
+          // ticks in the same swipe burst may hit "not in a mode" and recover.
+          if (!(await this.runRecoverable(['send-keys', '-X', '-t', pane.id, '-N', String(lines), 'scroll-down']))) {
+            pane.inMode = false;
+          }
+        }
+        continue;
+      }
+      i++;
     }
   }
 }

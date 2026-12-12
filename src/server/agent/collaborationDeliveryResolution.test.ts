@@ -1,3 +1,4 @@
+import { spySqliteCommits } from '../../../tests/helpers/sqliteCommits.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -53,7 +54,7 @@ it('can wake an initial route failure without starting a second message or bypas
   expect(f.store.inbox('target')).toHaveLength(1);
 });
 it('rolls back a resolution that could not be durably persisted', () => {
-  const f = fixture(); vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk full'); });
+  const f = fixture(); spySqliteCommits().mockImplementationOnce(() => { throw new Error('disk full'); });
   expect(() => f.store.resolveUnconfirmedDelivery(f.message.id, 'target', 'retry', 1)).toThrow('disk full');
   expect(f.store.hasUnconfirmedDelivery('target')).toBe(true);
   expect(new CollaborationStore(f.file).hasUnconfirmedDelivery('target')).toBe(true);

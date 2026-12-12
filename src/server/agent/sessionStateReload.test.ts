@@ -1,5 +1,20 @@
+import { storedFixtureText } from '../../../tests/helpers/storedState.js';
 // @vitest-environment node
-import fs from 'node:fs';
+// @vitest-environment node
+// @vitest-environment node
+// @vitest-environment node
+// @vitest-environment node
+// @vitest-environment node
+// @vitest-environment node
+// @vitest-environment node
+// @vitest-environment node
+// @vitest-environment node
+// @vitest-environment node
+// @vitest-environment node
+// @vitest-environment node
+// @vitest-environment node
+// @vitest-environment node
+// @vitest-environment node
 import vm from 'node:vm';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
@@ -7,7 +22,7 @@ import { createSessionStatePersistence } from './sessionLaunchState.js';
 
 // Exercise the route's real read/commit boundary without importing the router
 // and its live service, watchers, or user-owned session store.
-const source = fs.readFileSync(new URL('../routes/terminal.ts', import.meta.url), 'utf8');
+const source = storedFixtureText(new URL('../routes/terminal.ts', import.meta.url));
 const ast = ts.createSourceFile('terminal.ts', source, ts.ScriptTarget.Latest, true);
 const loader = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'loadGlobalSessionStateFromDisk')!;
 const persistence = ast.statements.find(node => ts.isVariableStatement(node)
@@ -24,7 +39,7 @@ it('does not clear a live launch token when a real loader await receives an old 
   const context = vm.createContext({ structuredClone, createSessionStatePersistence,
     console: { log: vi.fn(), warn: vi.fn() }, getErrorMessage: String,
     GLOBAL_SESSION_STATE_FILE: 'isolated-fixture', globalSessionState: { sessions: [old], updatedAt: 1 },
-    readJsonFileIfExists: read, deduplicateGlobalSessions: (items: unknown) => items,
+    readStateIfExists: read, deduplicateGlobalSessions: (items: unknown) => items,
     normalizePersistedClientSession: (item: unknown) => item, migrateFromClientStatesFile: vi.fn(), schedulePersistGlobalState: vi.fn() });
   install(context);
   await context.loadGlobalSessionStateFromDisk();
@@ -42,7 +57,7 @@ it('keeps a session created before a watcher reads the previous disk snapshot', 
   const context = vm.createContext({ structuredClone, createSessionStatePersistence,
     console: { log: vi.fn(), warn: vi.fn() }, getErrorMessage: String,
     GLOBAL_SESSION_STATE_FILE: 'isolated-fixture', globalSessionState: { sessions: [], updatedAt: 0 },
-    readJsonFileIfExists: async () => ({ sessions: [existing], updatedAt: 1 }),
+    readStateIfExists: async () => ({ sessions: [existing], updatedAt: 1 }),
     deduplicateGlobalSessions: (items: unknown) => items, normalizePersistedClientSession: (item: unknown) => item,
     migrateFromClientStatesFile: vi.fn(), schedulePersistGlobalState: vi.fn() });
   install(context);

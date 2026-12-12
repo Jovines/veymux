@@ -59,7 +59,7 @@ import { buildFileReference, buildLineReference, buildPromptReference, buildRefe
 import type { ContextReference } from '../../terminal/contextReference';
 import { readSessionViewMode } from '../chat/sessionViewMode';
 import { ContextDraftDock } from './ContextDraftDock';
-import { AndroidMirrorView, ANDROID_DOCK_GROUP } from '../android/AndroidMirrorView';
+import { ANDROID_DOCK_GROUP } from '../android/dockGroup';
 import type { AndroidRecording } from '../../android/api';
 import { insertAndroidPath, useAndroidRecordingDelivery } from '../../android/captureDelivery';
 import { useCollaborationPanelDock } from '../../stores/useCollaborationPanelDock';
@@ -71,6 +71,7 @@ import { useContextDraftDelivery } from './useContextDraftDelivery';
 import { useFileDownload } from '../../hooks/useFileDownload';
 import { readHtmlViewMode, writeHtmlViewMode, type HtmlViewMode } from './htmlViewMode';
 import { VideoPreviewPlayer } from './VideoPreviewPlayer';
+import { isPreviewableAudioPath, readAudioPreviewBlob } from '../../terminal/api';
 
 import { EdaPreview } from './EdaPreview';
 import { SvgInspectionPreview } from './SvgInspectionPreview';
@@ -171,6 +172,7 @@ const MAX_FILE_TREE_WIDTH_PX = 560;
 
 // three.js is heavy (~600 kB), so the 3D viewer loads on demand the first
 // time a .stl/.glb/.gltf file is previewed.
+const AndroidMirrorView = lazy(() => import('../android/AndroidMirrorView').then(module => ({ default: module.AndroidMirrorView })));
 const ModelPreview = lazy(() => import('./ModelPreview'));
 const ArchitecturePanel = lazy(() => import('./ArchitecturePanel').then(module => ({ default: module.ArchitecturePanel })));
 const ComputerControlView = lazy(() => import('../computer/ComputerControlView'));
@@ -1471,11 +1473,12 @@ interface FilePreviewProps {
 
 type FilePreviewState =
   | { kind: 'idle' }
-  | { kind: 'loading'; mode: 'text' | 'image' | 'model3d' | 'video' | 'eda' }
+  | { kind: 'loading'; mode: 'text' | 'image' | 'model3d' | 'video' | 'audio' | 'eda' }
   | { kind: 'text'; content: string; sourcePath: string; meta: { size: number; truncated?: boolean } }
   | { kind: 'image'; objectUrl: string; meta: { size: number | null; mimeType: string; modified: string | null }; dimensions?: { width: number; height: number } }
   | { kind: 'model3d'; objectUrl: string; sourcePath: string; ext: string; meta: { size: number | null; mimeType: string; modified: string | null } }
   | { kind: 'video'; url: string; meta: { size: number | null; mimeType: string; modified: string | null } }
+  | { kind: 'audio'; objectUrl: string; meta: { size: number | null; mimeType: string; modified: string | null } }
   | { kind: 'eda'; objectUrl: string; sourcePath: string; view: EdaPreviewView; meta: { size: number | null; mimeType: string; modified: string | null } }
   | { kind: 'binary' }
   | { kind: 'error'; message: string };
@@ -1582,14 +1585,19 @@ export function FilePreview({
   activeRef.current = active;
   useEffect(() => {
     if (active) return;
-    // Markdown can also contain videos. Leaving the tab must stop playback.
-    previewContainerRef.current?.querySelectorAll('video').forEach((video) => video.pause());
+    // Leaving the tab must stop media playback.
+    previewContainerRef.current?.querySelectorAll('video, audio').forEach((media) => (media as HTMLMediaElement).pause());
   }, [active]);
   const sidebarRootPath = useSidebarStore((s) => s.rootPath);
   const sidebarSelectFile = useSidebarStore((s) => s.selectFile);
   const rootPath = previewRootPath === undefined ? sidebarRootPath : previewRootPath;
   const selectFile = onFileSelect ?? sidebarSelectFile;
   const [previewState, setPreviewState] = useState<FilePreviewState>({ kind: 'idle' });
+  useEffect(() => {
+    if (previewState.kind !== 'audio') return;
+    const audio = previewContainerRef.current?.querySelector('audio');
+    return () => { audio?.pause(); };
+  }, [previewState, active]);
   const boundedText = useMemo(() => previewState.kind === 'text' && needsBoundedTextPreview(previewState.content), [previewState]);
   const boundedPreviewRef = useRef<BoundedTextPreviewHandle>(null);
   const textLines = useMemo(() => previewState.kind === 'text' && !boundedText && previewState.content ? previewState.content.split('\n') : [], [previewState, boundedText]);
@@ -1719,9 +1727,10 @@ export function FilePreview({
     const isImage = !isEda && isPreviewableImagePath(fullPath);
     const isModel3d = !isEda && !isImage && isPreviewableModel3dPath(fullPath);
     const isVideo = !isEda && !isImage && !isModel3d && isPreviewableVideoPath(fullPath);
+    const isAudio = !isEda && !isImage && !isModel3d && !isVideo && isPreviewableAudioPath(fullPath);
     const isMarkdown = isMarkdownPath(fullPath);
     const isHtml = isPreviewableHtmlPath(fullPath);
-    const previewMode = isEda ? 'eda' : isImage ? 'image' : isModel3d ? 'model3d' : isVideo ? 'video' : 'text';
+    const previewMode = isEda ? 'eda' : isImage ? 'image' : isModel3d ? 'model3d' : isVideo ? 'video' : isAudio ? 'audio' : 'text';
     const isPathChange = lastFullPathRef.current !== fullPath;
     lastFullPathRef.current = fullPath;
 
@@ -1756,7 +1765,7 @@ export function FilePreview({
       controller.abort(new DOMException(message, 'TimeoutError'));
       setPreviewState({ kind: 'error', message });
       endLoading('stuck_timeout', { error: message });
-    }, isEda ? EDA_PREVIEW_REQUEST_TIMEOUT_MS + 5_000 : isModel3d ? MODEL_PREVIEW_REQUEST_TIMEOUT_MS + 5_000 : isHeicImagePath(fullPath) ? 35_000 : FILE_PREVIEW_STUCK_TIMEOUT_MS);
+    }, isEda ? EDA_PREVIEW_REQUEST_TIMEOUT_MS + 5_000 : isModel3d || isAudio ? MODEL_PREVIEW_REQUEST_TIMEOUT_MS + 5_000 : isHeicImagePath(fullPath) ? 35_000 : FILE_PREVIEW_STUCK_TIMEOUT_MS);
 
     if (isEda) {
       const cached3d = requestedEdaView === 'pcb-3d' ? cachedEda3dPreviewRef.current : null;
@@ -1825,6 +1834,19 @@ export function FilePreview({
         .catch((err) => {
           if (controller.signal.aborted) return;
           setPreviewState({ kind: 'error', message: err instanceof Error && (err.name === 'TimeoutError' || /timed out/i.test(err.message)) ? t('rightSidebar.model3dTimeout') : err instanceof Error ? err.message : t('rightSidebar.model3dLoadFailed') });
+          endLoading('error', { error: err instanceof Error ? err.message : String(err) });
+        });
+    } else if (isAudio) {
+      readAudioPreviewBlob(fullPath, controller.signal, requestSlotId, t('rightSidebar.audioTooLarge'))
+        .then((result) => {
+          if (controller.signal.aborted) return;
+          objectUrl = URL.createObjectURL(result.blob);
+          setPreviewState({ kind: 'audio', objectUrl, meta: { size: result.size, mimeType: result.mimeType, modified: result.modified } });
+          endLoading('audio_loaded', { bytes: result.size, mimeType: result.mimeType });
+        })
+        .catch((err) => {
+          if (controller.signal.aborted) return;
+          setPreviewState({ kind: 'error', message: err instanceof Error ? err.message : t('rightSidebar.audioLoadFailed') });
           endLoading('error', { error: err instanceof Error ? err.message : String(err) });
         });
     } else if (isVideo) {
@@ -2120,7 +2142,7 @@ export function FilePreview({
   // so short files render numbers close to the left edge instead of leaving a
   // fixed gap sized for thousand-line files.
   const gutterWidthCh = Math.max(2, String(lines.length).length) + 1;
-  const meta = previewState.kind === 'text' || previewState.kind === 'image' || previewState.kind === 'model3d' || previewState.kind === 'video' || previewState.kind === 'eda' ? previewState.meta : null;
+  const meta = previewState.kind === 'text' || previewState.kind === 'image' || previewState.kind === 'model3d' || previewState.kind === 'video' || previewState.kind === 'audio' || previewState.kind === 'eda' ? previewState.meta : null;
   const isMarkdown = isMarkdownPath(readablePath);
   const isCsv = readablePath.toLowerCase().endsWith('.csv');
   const isKicadProject = readablePath.toLowerCase().endsWith('.kicad_pro');
@@ -2131,6 +2153,7 @@ export function FilePreview({
   const isImagePreview = previewState.kind === 'image' || (previewState.kind === 'loading' && previewState.mode === 'image');
   const isModel3dPreview = previewState.kind === 'model3d' || (previewState.kind === 'loading' && previewState.mode === 'model3d');
   const isVideoPreview = previewState.kind === 'video' || (previewState.kind === 'loading' && previewState.mode === 'video');
+  const isAudioPreview = previewState.kind === 'audio' || (previewState.kind === 'loading' && previewState.mode === 'audio');
   const isEdaPreview = previewState.kind === 'eda' || (previewState.kind === 'loading' && previewState.mode === 'eda');
   const referencePath = previewState.kind === 'text' ? previewState.sourcePath : readablePath;
   const lineReference = buildLineReference(referencePath, rootPath, lineRange);
@@ -2496,6 +2519,8 @@ export function FilePreview({
                   ? t('rightSidebar.kicadProjectPickHint')
               : isVideoPreview
               ? t('rightSidebar.videoPreviewHint')
+              : isAudioPreview
+              ? t('rightSidebar.audioPreviewHint')
               : isImagePreview
               ? t('rightSidebar.imagePreviewHint')
               : showMarkdownPreview
@@ -2513,9 +2538,9 @@ export function FilePreview({
       )}
       {/* Keep loaded resources and text state across tabs, but release live
           media/rendering surfaces while hidden. */}
-      {!active && (previewState.kind === 'video' || previewState.kind === 'model3d' || previewState.kind === 'eda' || showHtmlPreview) ? null : previewState.kind === 'loading' ? (
+      {!active && (previewState.kind === 'video' || previewState.kind === 'audio' || previewState.kind === 'model3d' || previewState.kind === 'eda' || showHtmlPreview) ? null : previewState.kind === 'loading' ? (
         <div className="min-h-0 flex-1 overflow-auto px-3 py-8">
-          <LoadingStatus label={previewState.mode === 'eda' ? t('rightSidebar.edaLoading') : previewState.mode === 'image' ? t('rightSidebar.loadingImage') : previewState.mode === 'model3d' ? t('rightSidebar.model3dLoading') : previewState.mode === 'video' ? t('rightSidebar.loadingVideo') : t('common.loading')} />
+          <LoadingStatus label={previewState.mode === 'eda' ? t('rightSidebar.edaLoading') : previewState.mode === 'image' ? t('rightSidebar.loadingImage') : previewState.mode === 'model3d' ? t('rightSidebar.model3dLoading') : previewState.mode === 'video' ? t('rightSidebar.loadingVideo') : previewState.mode === 'audio' ? t('rightSidebar.loadingAudio') : t('common.loading')} />
         </div>
       ) : previewState.kind === 'error' ? (
         <div className="min-h-0 flex-1 overflow-auto">
@@ -2553,6 +2578,11 @@ export function FilePreview({
               onError={() => setPreviewState({ kind: 'error', message: t('rightSidebar.imageLoadFailed') })}
             />
           )}
+        </div>
+      ) : previewState.kind === 'audio' ? (
+        <div className="min-h-0 flex-1 overflow-auto bg-surface p-3">
+          <audio controls preload="metadata" className="w-full max-w-xl" src={previewState.objectUrl}
+            aria-label={display.name} onError={() => setPreviewState({ kind: 'error', message: t('rightSidebar.audioLoadFailed') })} />
         </div>
       ) : previewState.kind === 'video' ? (
         <div className="min-h-0 flex-1 overflow-hidden bg-surface p-3">
@@ -8893,13 +8923,13 @@ export function RightSidebar(
               </button>
             </div>
           ) : (
-            <AndroidMirrorView
+            <Suspense fallback={<LoadingStatus label={t('common.loading')} className="min-h-0 flex-1 p-4" />}><AndroidMirrorView
               sessionId={sessionId ?? null}
               onCloseTab={() => toggleAndroidTab(false)}
               onInsertPrompt={async (text, source) => { if (!await insertContextText('android-deps', text, undefined, source)) throw new Error(t('rightSidebar.uploadReferenceRejected')); }}
               onInsertFile={handleMirrorCaptureInsert}
               onRecordingComplete={handleRecordingComplete}
-            />
+            /></Suspense>
           )}
         </Pane>
       </div>

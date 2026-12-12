@@ -25,8 +25,7 @@ describe('encrypted transport architecture', () => {
           const allowedSocket = constructor === 'WebSocket' && [
             'src/lib/federation/secureClient.ts', 'src/lib/federation/relaySocket.ts',
           ].includes(name);
-          const allowedQuic = constructor === 'WebTransport' && name === 'src/lib/federation/webTransportClient.ts';
-          if (transport && !allowedSocket && !allowedQuic) violations.push(`${name}: native ${constructor}`);
+          if (transport && !allowedSocket) violations.push(`${name}: native ${constructor}`);
         }
         if (ts.isCallExpression(node) && /(?:pasteClipboardImage|uploadClipboardImage|uploadDroppedFiles|sendBeacon)$/.test(node.expression.getText(source))) {
           violations.push(`${name}: ${node.expression.getText(source)}`);

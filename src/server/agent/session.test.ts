@@ -211,4 +211,16 @@ describe('agent session state machine', () => {
     applyAgentEvent(s, ev('session-end'));
     expect(s.agentCwd).toBeNull();
   });
+
+  it('lifts Antigravity camelCase conversationId into sessionId on hook round-trip', () => {
+    const seq = buildHookSequence('antigravity', 'session-start', JSON.stringify({
+      conversationId: 'conv-abc-123',
+      cwd: '/path/to/project',
+    }));
+    const payload = seq.slice('\x1b]'.length, -'\x07'.length);
+    const parsed = parseAgentEvent(payload);
+    expect(parsed?.agent?.slug).toBe('antigravity');
+    expect(parsed?.sessionId).toBe('conv-abc-123');
+    expect(parsed?.cwd).toBe('/path/to/project');
+  });
 });

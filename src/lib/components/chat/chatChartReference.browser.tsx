@@ -4,7 +4,7 @@ import { commands, page, userEvent } from 'vitest/browser';
 import '../../../index.css';
 import { SessionChatView } from './SessionChatView';
 import { clearChatSnapshots } from './chatSnapshot';
-import { parseChatContent } from './chatReferences';
+import { parseChatDraft } from './chatComposerContent';
 import type { ChatMessage } from './chatMessages';
 
 declare module 'vitest/browser' {
@@ -50,13 +50,14 @@ for (const width of [390, 1280]) for (const chart of charts) {
     expect(posts).toEqual([]);
     if (chart.name === '柱状图') await commands.captureChartReference(width);
     await page.getByRole('button', { name: '引用所选数据', exact: true }).click();
-    await expect.element(page.getByRole('button', { name: '移除消息引用' })).toBeVisible();
-    const quote = document.querySelector('.session-chat-composer blockquote')!.textContent!;
+    await expect.element(page.getByRole('button', { name: '移除引用 引用1' })).toBeVisible();
+    await page.getByRole('button', { name: '预览引用 引用1' }).click();
+    const quote = page.getByRole('dialog', { name: '引用内容预览' }).element().textContent!;
     for (const text of chart.text) expect(quote).toContain(text);
-    await page.getByRole('textbox', { name: '给Codex的消息' }).fill('解释这组数据');
+    await page.getByRole('button', { name: '关闭引用预览' }).click();
     await page.getByRole('button', { name: '发送消息' }).click();
     await expect.poll(() => posts.length).toBe(1);
-    const reference = parseChatContent(posts[0]).reference!;
+    const reference = parseChatDraft(posts[0]).quotes![0];
     expect(reference.author).toBe('Codex');
     for (const text of chart.text) expect(reference.text).toContain(text);
     expect(reference.text).not.toContain('图表的后备文字');
@@ -68,9 +69,11 @@ it('quotes the whole chart, cancels a point, and selects exact rows with the key
   const posts = await mountChart(charts[0].code);
   await page.getByRole('textbox', { name: '给Codex的消息' }).fill('保留这份草稿');
   await page.getByRole('button', { name: '引用图表', exact: true }).click();
-  let quote = document.querySelector('.session-chat-composer blockquote')!.textContent!;
+  await page.getByRole('button', { name: '预览引用 引用1' }).click();
+  let quote = page.getByRole('dialog', { name: '引用内容预览' }).element().textContent!;
   for (const value of ['一月', '二月', '三月', '收入：18', '纵轴：万元', '横轴：月份']) expect(quote).toContain(value);
-  await page.getByRole('button', { name: '移除消息引用' }).click();
+  await page.getByRole('button', { name: '关闭引用预览' }).click();
+  await page.getByRole('button', { name: '移除引用 引用1' }).click();
   await commands.chartPointer(charts[0].selector, true);
   await page.getByRole('button', { name: '取消图表数据选择' }).click();
   await expect.element(page.getByRole('button', { name: '引用图表', exact: true })).toBeVisible();
@@ -79,8 +82,10 @@ it('quotes the whole chart, cancels a point, and selects exact rows with the key
   await userEvent.keyboard('{Enter}');
   await expect.element(page.getByRole('button', { name: '选择第3行数据' })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: '引用所选数据', exact: true }).click();
-  quote = document.querySelector('.session-chat-composer blockquote')!.textContent!;
+  await page.getByRole('button', { name: '预览引用 引用2' }).click();
+  quote = page.getByRole('dialog', { name: '引用内容预览' }).element().textContent!;
   expect(quote).toContain('三月'); expect(quote).toContain('收入：9'); expect(quote).not.toContain('二月');
+  await page.getByRole('button', { name: '关闭引用预览' }).click();
   await expect.element(page.getByRole('textbox', { name: '给Codex的消息' })).toHaveTextContent('保留这份草稿');
   expect(posts).toEqual([]);
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
@@ -98,7 +103,8 @@ it('quotes saved version-one charts through the same composer', async () => {
   await mountChart('Chart("旧版收入", ["一月", "二月"], [{name:"收入", values:[12,18]}], "bar")', true, 1);
   await commands.chartPointer('svg[aria-label="旧版收入"] rect:last-of-type', false);
   await page.getByRole('button', { name: '引用所选数据', exact: true }).click();
-  const quote = document.querySelector('.session-chat-composer blockquote')!.textContent!;
+  await page.getByRole('button', { name: '预览引用 引用1' }).click();
+  const quote = page.getByRole('dialog', { name: '引用内容预览' }).element().textContent!;
   expect(quote).toContain('旧版收入'); expect(quote).toContain('二月'); expect(quote).toContain('收入：18');
 });
 
@@ -116,7 +122,8 @@ for (const chart of [
     await expect.element(page.getByRole('button', { name: '选择第2行数据' })).toBeVisible();
     await page.getByRole('button', { name: '选择第2行数据' }).click();
     await page.getByRole('button', { name: '引用所选数据', exact: true }).click();
-    const quote = document.querySelector('.session-chat-composer blockquote')!.textContent!;
+    await page.getByRole('button', { name: '预览引用 引用1' }).click();
+    const quote = page.getByRole('dialog', { name: '引用内容预览' }).element().textContent!;
     expect(quote).toContain(chart.value);
   });
 }

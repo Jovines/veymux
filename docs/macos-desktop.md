@@ -10,7 +10,7 @@ The connection center provides **这台 Mac**, **其他电脑**, **桌面偏好*
 **使用指南**. Each setup step shows its next action, with addresses and logs
 available on demand. Remote drafts are preserved when switching panels.
 
-An existing local service is reused. Otherwise the app locates Node.js 22+
+An existing local service is reused. Otherwise the app locates Node.js 22.16+ (22 LTS) or 24+
 and the standalone `veymux` CLI and starts its supervised service. If Node.js
 is missing, it offers the official download page. **安装并启动** installs a
 missing CLI into `~/.veymux/cli` without sudo and starts it. Installation is
@@ -40,7 +40,7 @@ through an entry service use the app's bundled frontend.
 
 ## Building and distribution
 
-Use Node.js 22+, Rust 1.93+ and the macOS build tools:
+Use Node.js 22.16+ (22 LTS) or 24+, Rust 1.93+ and the macOS build tools:
 
 ```sh
 npm ci --ignore-scripts

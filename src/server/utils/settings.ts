@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { readSqliteValue, writeSqliteValue, getSqliteValueToken } from './sqliteValue.js';
 import { isValidAndroidSerial } from '../shared/androidDevices.js';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -89,6 +91,10 @@ export interface SettingsDoc {
   runningSessionButtonEnabled: boolean;
   /** Show the yellow floating shortcut for sessions awaiting attention. */
   attentionButtonEnabled: boolean;
+  /** Show the persistent workspaces feature entry in the left sidebar. */
+  workspacesEnabled: boolean;
+  /** Show the todos feature entries in the sidebar, toolbar, and session menus. */
+  todosEnabled: boolean;
   collaborationFloatingGroupId: string | null;
   serviceSwitcherExpanded: boolean;
   /** Explorer folders whose direct children are sorted by modification time. */
@@ -347,7 +353,8 @@ function normalizeSettings(value: unknown): SettingsDoc {
         .filter((entry): entry is [string, string] => (
           /^[a-z][a-z0-9-]{0,39}$/.test(entry[0])
           && typeof entry[1] === 'string'
-          && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,119}$/.test(entry[1])
+          && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$/.test(entry[1])
+          && !entry[1].includes('..')
         )))
       : {},
     autoRenameIntervalMinutes: typeof raw.autoRenameIntervalMinutes === 'number'
@@ -369,6 +376,8 @@ function normalizeSettings(value: unknown): SettingsDoc {
     newSessionShortcutAction: raw.newSessionShortcutAction === 'agent' || raw.newSessionShortcutAction === 'terminal' ? raw.newSessionShortcutAction : null,
     runningSessionButtonEnabled: raw.runningSessionButtonEnabled === true,
     attentionButtonEnabled: raw.attentionButtonEnabled !== false,
+    workspacesEnabled: raw.workspacesEnabled === true,
+    todosEnabled: raw.todosEnabled === true,
     collaborationPanels: normalizeCollaborationPanels(raw.collaborationPanels),
     androidPanel: normalizeAndroidPanel(raw.androidPanel),
     rightSidebarTabs: normalizeRightSidebarTabs(raw.rightSidebarTabs),
@@ -384,156 +393,44 @@ function normalizeSettings(value: unknown): SettingsDoc {
   };
 }
 
-function serializeSettings(next: SettingsDoc): string {
-  return `${JSON.stringify(next, null, 2)}\n`;
-}
-
-function tempFileFor(target: string): string {
-  return path.join(
-    path.dirname(target),
-    `.${path.basename(target)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`,
-  );
-}
-
-function atomicWriteFileSync(target: string, content: string): void {
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  const temp = tempFileFor(target);
-  try {
-    fs.writeFileSync(temp, content, 'utf-8');
-    fs.renameSync(temp, target);
-  } finally {
-    try { fs.unlinkSync(temp); } catch { /* renamed or best-effort cleanup */ }
-  }
-}
-
-async function atomicWriteFile(target: string, content: string): Promise<void> {
-  await fs.promises.mkdir(path.dirname(target), { recursive: true });
-  const temp = tempFileFor(target);
-  try {
-    await fs.promises.writeFile(temp, content, 'utf-8');
-    await fs.promises.rename(temp, target);
-  } finally {
-    try { await fs.promises.unlink(temp); } catch { /* renamed or best-effort cleanup */ }
-  }
-}
-
-function isMissingFile(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
-}
-
-function validJsonOrNull(raw: string): unknown | null {
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
-}
-
-export function saveSettingsFile(
-  next: SettingsDoc,
-  settingsFile: string,
-  backupFile = `${settingsFile}.bak`,
-  backupCurrent = true,
-): void {
-  if (backupCurrent) {
-    try {
-      const current = fs.readFileSync(settingsFile, 'utf-8');
-      if (validJsonOrNull(current) !== null) atomicWriteFileSync(backupFile, current);
-    } catch (error) {
-      if (!isMissingFile(error)) throw error;
+function legacySettings(backupFile: string) {
+  return (bytes: Buffer): unknown => {
+    try { return JSON.parse(bytes.toString('utf8')); }
+    catch (error) {
+      try { return JSON.parse(fs.readFileSync(backupFile,'utf8')); }
+      catch { throw new Error('Refusing to overwrite malformed settings; no valid backup is available', { cause:error }); }
     }
-  }
-  atomicWriteFileSync(settingsFile, serializeSettings(next));
+  };
 }
+const settingsDocCache = new Map<string, { token: string; doc: SettingsDoc }>();
 
-export async function saveSettingsFileAsync(
-  next: SettingsDoc,
-  settingsFile: string,
-  backupFile = `${settingsFile}.bak`,
-  backupCurrent = true,
-): Promise<void> {
+export function saveSettingsFile(next: SettingsDoc, settingsFile: string, backupFile = `${settingsFile}.bak`, backupCurrent = true): void {
   if (backupCurrent) {
-    try {
-      const current = await fs.promises.readFile(settingsFile, 'utf-8');
-      if (validJsonOrNull(current) !== null) await atomicWriteFile(backupFile, current);
-    } catch (error) {
-      if (!isMissingFile(error)) throw error;
-    }
+    const current = readSqliteValue(settingsFile, legacySettings(backupFile));
+    if (current !== null) writeSqliteValue(backupFile, current);
   }
-  await atomicWriteFile(settingsFile, serializeSettings(next));
+  writeSqliteValue(settingsFile, next);
+  settingsDocCache.set(path.resolve(settingsFile), { token: getSqliteValueToken(settingsFile), doc: structuredClone(next) });
 }
-
-export function loadSettingsFile(
-  settingsFile: string,
-  backupFile = `${settingsFile}.bak`,
-): SettingsDoc {
-  let raw: string;
-  try {
-    raw = fs.readFileSync(settingsFile, 'utf-8');
-  } catch (error) {
-    if (!isMissingFile(error)) throw error;
-    const initial = normalizeSettings(null);
-    saveSettingsFile(initial, settingsFile, backupFile, false);
-    return initial;
-  }
-
-  const parsed = validJsonOrNull(raw);
-  if (parsed !== null) {
-    const doc = normalizeSettings(parsed);
-    // Only persist an actual migration. Ordinary reads must remain read-only.
-    if (serializeSettings(doc) !== raw) saveSettingsFile(doc, settingsFile, backupFile);
-    return doc;
-  }
-
-  try {
-    const backupRaw = fs.readFileSync(backupFile, 'utf-8');
-    const backupParsed = validJsonOrNull(backupRaw);
-    if (backupParsed === null) throw new Error('backup contains invalid JSON');
-    const recovered = normalizeSettings(backupParsed);
-    saveSettingsFile(recovered, settingsFile, backupFile, false);
-    console.warn(`[settings] recovered malformed ${settingsFile} from ${backupFile}`);
-    return recovered;
-  } catch (backupError) {
-    throw new Error(`Refusing to overwrite malformed settings file ${settingsFile}; no valid backup is available`, {
-      cause: backupError,
-    });
-  }
+export async function saveSettingsFileAsync(next: SettingsDoc, settingsFile: string, backupFile = `${settingsFile}.bak`, backupCurrent = true): Promise<void> {
+  saveSettingsFile(next,settingsFile,backupFile,backupCurrent);
 }
-
-export async function loadSettingsFileAsync(
-  settingsFile: string,
-  backupFile = `${settingsFile}.bak`,
-): Promise<SettingsDoc> {
-  let raw: string;
-  try {
-    raw = await fs.promises.readFile(settingsFile, 'utf-8');
-  } catch (error) {
-    if (!isMissingFile(error)) throw error;
-    const initial = normalizeSettings(null);
-    await saveSettingsFileAsync(initial, settingsFile, backupFile, false);
-    return initial;
+export function loadSettingsFile(settingsFile: string, backupFile = `${settingsFile}.bak`): SettingsDoc {
+  const resolved = path.resolve(settingsFile);
+  const token = getSqliteValueToken(resolved);
+  const cached = settingsDocCache.get(resolved);
+  if (cached && cached.token === token) return structuredClone(cached.doc);
+  const raw = readSqliteValue(settingsFile, legacySettings(backupFile));
+  const doc = normalizeSettings(raw);
+  if (!isDeepStrictEqual(raw,doc)) {
+    saveSettingsFile(doc,settingsFile,backupFile,raw !== null);
+  } else {
+    settingsDocCache.set(resolved, { token: getSqliteValueToken(resolved), doc: structuredClone(doc) });
   }
-
-  const parsed = validJsonOrNull(raw);
-  if (parsed !== null) {
-    const doc = normalizeSettings(parsed);
-    if (serializeSettings(doc) !== raw) await saveSettingsFileAsync(doc, settingsFile, backupFile);
-    return doc;
-  }
-
-  try {
-    const backupRaw = await fs.promises.readFile(backupFile, 'utf-8');
-    const backupParsed = validJsonOrNull(backupRaw);
-    if (backupParsed === null) throw new Error('backup contains invalid JSON');
-    const recovered = normalizeSettings(backupParsed);
-    await saveSettingsFileAsync(recovered, settingsFile, backupFile, false);
-    console.warn(`[settings] recovered malformed ${settingsFile} from ${backupFile}`);
-    return recovered;
-  } catch (backupError) {
-    throw new Error(`Refusing to overwrite malformed settings file ${settingsFile}; no valid backup is available`, {
-      cause: backupError,
-    });
-  }
+  return doc;
+}
+export async function loadSettingsFileAsync(settingsFile: string, backupFile = `${settingsFile}.bak`): Promise<SettingsDoc> {
+  return loadSettingsFile(settingsFile,backupFile);
 }
 
 export function loadSettings(): SettingsDoc {
@@ -705,7 +602,8 @@ export function setAutoRenameModelsSetting(models: Record<string, string>): Sett
     settings.autoRenameModels = Object.fromEntries(Object.entries(models)
       .filter(([slug, model]) => (
         /^[a-z][a-z0-9-]{0,39}$/.test(slug)
-        && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,119}$/.test(model)
+        && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$/.test(model)
+        && !model.includes('..')
       )));
   });
 }
@@ -763,6 +661,26 @@ export function getAttentionButtonEnabledSetting(): boolean {
 export function setAttentionButtonEnabledSetting(enabled: boolean): SettingsDoc {
   return updateSettings((settings) => {
     settings.attentionButtonEnabled = enabled;
+  });
+}
+
+export function getWorkspacesEnabledSetting(): boolean {
+  return loadSettings().workspacesEnabled;
+}
+
+export function setWorkspacesEnabledSetting(enabled: boolean): SettingsDoc {
+  return updateSettings((settings) => {
+    settings.workspacesEnabled = enabled;
+  });
+}
+
+export function getTodosEnabledSetting(): boolean {
+  return loadSettings().todosEnabled;
+}
+
+export function setTodosEnabledSetting(enabled: boolean): SettingsDoc {
+  return updateSettings((settings) => {
+    settings.todosEnabled = enabled;
   });
 }
 
@@ -891,7 +809,7 @@ export function watchPinnedExplorerRootsSetting(
       console.warn('[settings] failed to refresh pinned explorer roots:', error);
     }
   };
-  const watcher = watchAtomicFile(settingsFile, refresh, {
+  const watcher = watchAtomicFile(`${settingsFile}.sqlite`, refresh, {
     onFallback: error => console.warn('[settings] Native watch unavailable; polling pinned explorer roots:', error),
   });
   return () => watcher.close();

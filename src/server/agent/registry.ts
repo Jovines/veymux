@@ -11,7 +11,7 @@ import { chatProgramName, chatProgramNameFromArgv, validChatProgramName } from '
  * Code, Codex, Gemini CLI, …) so the tab can brand it and notifications can
  * say *which* agent finished or needs you. Detection is a pure function over
  * the foreground process's argv (which the server already polls for program
- * labels), so it works identically in shell mode and tmux mode.
+ * labels) inside the tmux pane.
  *
  * Strategy:
  * 1. Strip leading `VAR=value` environment assignments.
@@ -45,6 +45,8 @@ export interface AgentInfo {
   iconVersion?: number;
   /** Plugin-defined presentation states; semantic behavior still uses phase. */
   statuses?: AgentStatusDefinition[];
+  /** Optional YOLO (auto-approve) launch command or `{command}` template declared by a plugin. */
+  yoloCommand?: string;
 }
 
 // Registry order matters only for iteration stability; lookup is by alias.
@@ -60,11 +62,11 @@ const AGENTS: AgentInfo[] = [
   { slug: 'cursor',      displayName: 'Cursor',      aliases: ['cursor-agent'],           accentColor: '#9AA0A6', icon: 'cursor' },
   { slug: 'goose',       displayName: 'Goose',       aliases: ['goose'],                  accentColor: '#9A8CFF', icon: 'goose' },
   { slug: 'droid',       displayName: 'Droid',       aliases: ['droid'],                  accentColor: '#F59E0B', icon: 'droid' },
-  { slug: 'pi',          displayName: 'Pi',          aliases: ['pi'],                     accentColor: '#0EA5E9', icon: null },
+  { slug: 'pi',          displayName: 'Pi',          aliases: ['pi'],                     accentColor: '#4D9ABF', icon: 'pi' },
   { slug: 'auggie',      displayName: 'Auggie',      aliases: ['auggie'],                 accentColor: '#16A34A', icon: null },
   { slug: 'hermes',      displayName: 'Hermes',      aliases: ['hermes'],                 accentColor: '#8B5CF6', icon: null },
   { slug: 'vibe',        displayName: 'Vibe',        aliases: ['vibe', 'vibe-acp'],       accentColor: '#FF7000', icon: null },
-  { slug: 'antigravity', displayName: 'Antigravity', aliases: ['agy', 'antigravity'],     accentColor: '#2563EB', icon: null },
+  { slug: 'antigravity', displayName: 'Antigravity', aliases: ['agy', 'antigravity'],     accentColor: '#3186FF', icon: 'antigravity' },
   { slug: 'grok',        displayName: 'Grok',        aliases: ['grok'],                   accentColor: '#000000', icon: 'grok' },
   { slug: 'qwen',        displayName: 'Qwen Code',   aliases: ['qwen', 'qwen-code'],      accentColor: '#7C3AED', icon: null },
   { slug: 'kimi',        displayName: 'Kimi Code',   aliases: ['kimi', 'kimi-code'],      accentColor: '#000000', icon: 'kimi' },
@@ -97,6 +99,40 @@ export function agentBySlug(slug: string | null | undefined): AgentInfo | null {
 
 export function listAgents(): AgentInfo[] {
   return [...BY_SLUG.values(), ...[...CHAT_PROGRAM_AGENTS.values()].filter(agent => !BY_ALIAS.has(agent.aliases[0]))];
+}
+
+/**
+ * Build the built-in YOLO (auto-approve) launch command for an Agent, or
+ * `undefined` when the Agent has no separate interactive YOLO CLI flag
+ * (e.g. runs without confirmation by default or configures approval via file).
+ */
+export function buildAgentYoloCommand(
+  agent: Pick<AgentInfo, 'slug' | 'yoloCommand'>,
+  command: string,
+): string | undefined {
+  const cmd = command.trim();
+  if (!cmd) return undefined;
+  const declared = agent.yoloCommand?.trim();
+  if (declared) {
+    return declared.includes('{command}') ? declared.replaceAll('{command}', cmd) : declared;
+  }
+  switch (agent.slug) {
+    case 'claude':      return `${cmd} --dangerously-skip-permissions`;
+    case 'codex':       return `${cmd} --dangerously-bypass-approvals-and-sandbox`;
+    case 'gemini':      return `${cmd} --approval-mode=yolo`;
+    case 'aider':       return `${cmd} --yes-always`;
+    case 'opencode':    return `${cmd} --auto`;
+    case 'copilot':     return `${cmd} --yolo`;
+    case 'cursor':      return `${cmd} --yolo`;
+    case 'goose':       return `GOOSE_MODE=auto ${cmd}`;
+    case 'hermes':      return `${cmd} --yolo`;
+    case 'vibe':        return `${cmd} --yolo`;
+    case 'antigravity': return `${cmd} --dangerously-skip-permissions`;
+    case 'grok':        return `${cmd} --yolo`;
+    case 'qwen':        return `${cmd} --yolo`;
+    case 'kimi':        return `${cmd} --yolo`;
+    default:            return undefined;
+  }
 }
 
 function matchToken(token: string): AgentInfo | null {
@@ -210,6 +246,7 @@ function resumeCommandFor(agent: AgentInfo, sessionId: string, flags: string[]):
     case 'copilot': return `copilot${f} --resume ${sessionId}`;
     case 'grok':    return `grok${f} --resume ${sessionId}`;
     case 'kimi':    return `kimi${f} --session ${sessionId}`;
+    case 'antigravity': return `agy${f} --resume ${sessionId}`;
     default:        return null;
   }
 }
@@ -225,6 +262,7 @@ const STALE_SESSION_FLAGS: Partial<Record<AgentSlug, string[]>> = {
   grok:    ['--resume', '-r', '--load', '--continue', '-c', '--session-id', '-s',
             '--fork-session', '--worktree', '-w', '--worktree-ref', '--ref'],
   kimi:    ['--session', '-S', '--continue', '-c'],
+  antigravity: ['--resume', '-r', '--conversation', '--continue', '-c'],
 };
 
 /**
@@ -335,7 +373,11 @@ export function inferResumeSessionId(agent: AgentInfo, argv: string[]): string |
 
   const flags = agent.slug === 'opencode' || agent.slug === 'kimi'
     ? ['--session', '-s', '-S']
-    : agent.slug === 'claude' ? ['--resume', '-r', '--session-id'] : ['--resume', '-r'];
+    : agent.slug === 'claude'
+      ? ['--resume', '-r', '--session-id']
+      : agent.slug === 'antigravity'
+        ? ['--resume', '-r', '--conversation']
+        : ['--resume', '-r'];
   for (let index = 0; index < tail.length; index += 1) {
     const token = tail[index];
     if (flags.includes(token)) return safeId(tail[index + 1]);
@@ -420,6 +462,7 @@ export function registerPluginAgents(plugins: LoadedPlugin[]): { registered: num
       iconMode: manifest.iconMode,
       iconVersion: p.iconMtime || undefined,
       statuses: manifest.statuses,
+      yoloCommand: manifest.yoloCommand,
     };
     BY_SLUG.set(info.slug, info);
     for (const alias of info.aliases) BY_ALIAS.set(alias, info);

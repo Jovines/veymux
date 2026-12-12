@@ -20,6 +20,7 @@ export function SessionWorkspace({ sessionId, name, active, visible = active, te
   const preparingTerminal = mode === 'chat' && terminalStartupPending;
   const peek = useSessionTerminalPeek({ enabled: active && mode === 'chat', name, expand: () => setMode('terminal') });
   const [mountedChat, setMountedChat] = useState(mode === 'chat');
+  const [mountedTerminal, setMountedTerminal] = useState(false);
   const [chatReady, setChatReady] = useState(false);
   useEffect(() => {
     if (visible && mode === 'chat') return preloadChatHistory(sessionId);
@@ -42,6 +43,12 @@ export function SessionWorkspace({ sessionId, name, active, visible = active, te
     return () => clearTimeout(timer);
   }, [active, mountedChat]);
   if (mode === 'chat' && !mountedChat) setMountedChat(true);
+  // A chat-only session needs no xterm, replay or terminal connection. Retain
+  // a terminal once actually rendered so switching back preserves its input.
+  const terminalContent = mode === 'terminal' || peek.open || preparingTerminal || mountedTerminal
+    ? children(mode === 'terminal' || peek.open || preparingTerminal, mode === 'terminal' || peek.interactive)
+    : null;
+  if (terminalContent && !mountedTerminal) setMountedTerminal(true);
   // Attach the retained host to the popover before the terminal's reveal
   // layout effects measure it. Otherwise they still see its hidden slot.
   return <TerminalPeekContext.Provider value={peek.context}>{peek.popover}<div className="relative flex h-full min-h-0 flex-col" data-session-workspace={sessionId} data-session-active={active} data-session-input-ready={capabilities.has('todo.guidance') && (mode === 'chat' ? chatReady : terminalReady)}
@@ -56,7 +63,7 @@ export function SessionWorkspace({ sessionId, name, active, visible = active, te
     }}>
     <TerminalModeHint sessionId={sessionId} active={active && mode === 'terminal'} ready={terminalReady && !terminalStartupPending} />
     <div ref={peek.attachNormal} aria-hidden={preparingTerminal || undefined} className={`min-h-0 flex-1 ${mode === 'terminal' ? '' : preparingTerminal ? 'pointer-events-none invisible absolute inset-0' : 'hidden'}`} />
-    {createPortal(<KeyboardPanelLayoutOwnedContext.Provider value={peek.open}>{children(mode === 'terminal' || peek.open || preparingTerminal, mode === 'terminal' || peek.interactive)}</KeyboardPanelLayoutOwnedContext.Provider>, peek.host)}
+    {createPortal(<KeyboardPanelLayoutOwnedContext.Provider value={peek.open}>{terminalContent}</KeyboardPanelLayoutOwnedContext.Provider>, peek.host)}
     {mountedChat && <div className={`min-h-0 flex-1 ${mode === 'chat' ? '' : 'hidden'}`}><Suspense fallback={<div className="h-full bg-[var(--chrome-bg)] px-4 sm:px-8"><div className="mx-auto max-w-screen-2xl py-5 sm:py-8"><ChatLoading /></div></div>}><Chat sessionId={sessionId} name={name} active={active && mode === 'chat'} visible={visible && mode === 'chat'} terminalLink={false} onKeyboardChange={onKeyboardChange} onReadyChange={setChatReady} onTerminal={() => setMode('terminal')} /></Suspense></div>}
   </div></TerminalPeekContext.Provider>;
 }

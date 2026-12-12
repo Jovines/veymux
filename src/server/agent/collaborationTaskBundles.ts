@@ -1,8 +1,9 @@
+import { readSqliteValue, writeSqliteValue } from '../utils/sqliteValue.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, open, readFile, writeFile, rename, stat, unlink } from 'node:fs/promises';
+import { mkdir, open, rename, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import type { CollaborationTask } from './collaborationTaskTypes.js';
@@ -31,8 +32,8 @@ async function prepareBundle(task: CollaborationTask): Promise<BundleMetadata> {
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const file = path.join(directory, `${artifact.id}.bundle`), metadataFile = `${file}.json`;
     try {
-      const metadata = JSON.parse(await readFile(metadataFile, 'utf8')) as BundleMetadata;
-      if (metadata.commit === commit && metadata.base === base && metadata.bytes === (await stat(file)).size) return metadata;
+      const metadata = readSqliteValue<BundleMetadata>(metadataFile);
+      if (metadata && metadata.commit === commit && metadata.base === base && metadata.bytes === (await stat(file)).size) return metadata;
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     // Export the reviewed commit, even if the task branch has since moved.
     const ref = `refs/veymux/exports/${artifact.id}`;
@@ -45,8 +46,7 @@ async function prepareBundle(task: CollaborationTask): Promise<BundleMetadata> {
       if (bytes > maxBytes) throw new Error('依赖提交包超过 128 MiB，请通过仓库远端同步后继续');
       const metadata = { bytes, digest: await digestFile(temporary), commit, base, ref };
       await rename(temporary, file);
-      await writeFile(`${metadataFile}.${process.pid}.tmp`, JSON.stringify(metadata), { mode: 0o600 });
-      await rename(`${metadataFile}.${process.pid}.tmp`, metadataFile);
+      writeSqliteValue(metadataFile, metadata);
       return metadata;
     } finally { await unlink(temporary).catch(() => {}); }
   })().finally(() => preparing.delete(artifact.id));

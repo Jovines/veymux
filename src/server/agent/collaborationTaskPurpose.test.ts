@@ -1,3 +1,4 @@
+import { readStoredFixture, writeStoredFixture } from '../../../tests/helpers/storedState.js';
 // @vitest-environment node
 import fs from 'node:fs';
 import path from 'node:path';
@@ -84,7 +85,7 @@ it('keeps legacy tasks visible, exposes background facts in full and summary vie
   const f = service();
   const interactive = create({ groupId: f.group.id });
   // Old persisted records have no purpose and stay interactive.
-  const doc = JSON.parse(fs.readFileSync(file, 'utf8')); delete doc.tasks[0].purpose; fs.writeFileSync(file, JSON.stringify(doc)); store = new CollaborationTaskStore(file);
+  const doc = readStoredFixture(file); delete doc.tasks[0].purpose; writeStoredFixture(file,doc); store = new CollaborationTaskStore(file);
   const tasks = new CollaborationTaskService(store, f.messages, f.peers, vi.fn());
   const background = create({ groupId: f.group.id, purpose: 'automation' });
   apply(background, { kind: 'report', attemptId: background.activeAttemptId!, status: 'failed', content: 'Expected failure probe' }, worker);

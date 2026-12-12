@@ -1,6 +1,5 @@
+import { readSqliteValue, writeSqliteValue } from '../utils/sqliteValue.js';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
 import type { Packet } from '../federation/packets.js';
 import type { CollaborationGroup, CollaborationMessage, CollaborationStore } from './collaborationStore.js';
 import { directLocalId, directRemoteAddress } from './collaborationDirectProtocol.js';
@@ -51,7 +50,7 @@ export class CollaborationService {
     tasks?: { receive: (peer: CollaborationNode, packet: Packet) => Record<string, unknown> | Promise<Record<string, unknown>>;
       heads: (groupIds: string[]) => unknown[]; sync: (peer: CollaborationNode, heads: unknown[]) => Promise<void> };
     connect: (node: CollaborationNode) => Promise<CollaborationRpc> }) {
-    try { const data = JSON.parse(readFileSync(options.file, 'utf8')) as Document;
+    try { const data = readSqliteValue<Document>(options.file) ?? this.document;
       if (data.version !== 1 || !Array.isArray(data.peers) || data.peers.length > 64 || !Array.isArray(data.offers)) throw new Error('INVALID_DIRECTORY');
       for (const peer of data.peers) validateCollaborationNode(peer);
       if (data.removedPeers !== undefined) {
@@ -72,8 +71,7 @@ export class CollaborationService {
       this.document = data;
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
-  private persist() { mkdirSync(dirname(this.options.file), { recursive: true, mode: 0o700 }); const temp = `${this.options.file}.${process.pid}.tmp`;
-    writeFileSync(temp, JSON.stringify(this.document), { mode: 0o600 }); renameSync(temp, this.options.file); }
+  private persist() { writeSqliteValue(this.options.file, this.document); }
   private node(origin = this.document.origin): CollaborationNode { if (!origin) throw new Error('COLLABORATION_ORIGIN_REQUIRED'); const node = { ...this.options.node(), origin }; validateCollaborationNode(node); return node; }
   private setOrigin(origin: string) { this.node(origin); if (this.document.origin && this.document.origin !== origin) throw new Error('COLLABORATION_ORIGIN_MISMATCH'); this.document.origin = origin; }
   private remember(node: CollaborationNode, explicitPair = false) { validateCollaborationNode(node);
@@ -446,8 +444,8 @@ export class CollaborationService {
     if (this.timer || this.stopped) return;
     const wake = () => { void this.flushDirect().catch(() => {}); };
     this.unsubscribe = this.options.store.subscribe(wake);
-    this.timer = setInterval(() => { void this.refresh(); }, 2000); this.timer.unref();
-    this.directTimer = setInterval(wake, 500); this.directTimer.unref(); void this.refresh(); wake();
+    this.timer = setInterval(() => { if (this.document.peers.length > 0) void this.refresh(); }, 2000); this.timer.unref();
+    this.directTimer = setInterval(wake, 1500); this.directTimer.unref(); void this.refresh(); wake();
   }
   close() { this.stopped = true; this.unsubscribe?.(); clearInterval(this.timer); clearInterval(this.directTimer); for (const rpc of this.clients.values()) void rpc.then(client => client.close()).catch(() => {}); this.clients.clear(); }
   private async client(peer: CollaborationNode) { const reverse = this.options.reverse?.(peer.serviceId); if (reverse && !reverse.closed) return reverse; let pending = this.clients.get(peer.serviceId); if (pending && (await pending).closed) { this.clients.delete(peer.serviceId); pending = undefined; }

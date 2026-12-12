@@ -1,3 +1,5 @@
+import { spySqliteCommits } from '../../../tests/helpers/sqliteCommits.js';
+import { readStoredFixture, writeStoredFixture } from '../../../tests/helpers/storedState.js';
 // @vitest-environment node
 import fs from 'node:fs';
 import path from 'node:path';
@@ -59,7 +61,7 @@ it('reconciles a failed name synchronization without launching or incrementing a
   expect(f.api.restore).not.toHaveBeenCalled();
 });
 it('a failed durable rename intent performs no display side effect', async () => {
-  const f = await fixture(); const spy = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk full'); });
+  const f = await fixture(); const spy = spySqliteCommits().mockImplementationOnce(() => { throw new Error('disk full'); });
   await expect(f.sessions.rename(f.p, f.created.session_id, 1, 'Fast', 'rename')).rejects.toThrow('disk full'); spy.mockRestore();
   expect(f.api.rename).not.toHaveBeenCalled(); expect(await f.sessions.get(f.p, f.created.session_id)).toMatchObject({ generation: 1 });
 });
@@ -78,7 +80,7 @@ it.each(['rename', 'close'] as const)('rejects a stale/invalid generation before
 it('close persists intent before effects, preserves audit, and replays the same result', async () => {
   const f = await fixture(), perform = f.api.closeRuntime!;
   f.api.closeRuntime = vi.fn(async (r, reconcile) => {
-    expect(JSON.parse(fs.readFileSync(f.file, 'utf8')).sessions[0]).toMatchObject({ state: 'closing', generation: 2, close_intent: { target: f.target } });
+    expect(readStoredFixture(f.file).sessions[0]).toMatchObject({ state: 'closing', generation: 2, close_intent: { target: f.target } });
     expect(() => f.sessions.assertRuntimeMessage(r.session_id)).toThrow(); await perform(r, reconcile);
   });
   const result = await f.sessions.closeSession(f.p, f.created.session_id, 1, 'close');
@@ -97,9 +99,9 @@ it('does not mutate management state for diagnostics and discards observations a
   const report = { checked_at: 1, terminal_registration_present: false, binding_present: true, runtime_present: true,
     target_confirmed: true, pending_messages: 0, code: null, target: f.target };
   f.api.closeDiagnostics = vi.fn(async () => structuredClone(report));
-  const before = fs.readFileSync(f.file);
+  const before = readStoredFixture(f.file);
   expect(await f.sessions.closeDiagnostics(f.created.session_id)).toMatchObject({ generation: 1, close_diagnostics: report });
-  expect(fs.readFileSync(f.file)).toEqual(before); expect(f.api.closeRuntime).not.toHaveBeenCalled();
+  expect(readStoredFixture(f.file)).toEqual(before); expect(f.api.closeRuntime).not.toHaveBeenCalled();
   let finish!: (v: typeof report) => void;
   f.api.closeDiagnostics = () => new Promise(resolve => { finish = resolve; });
   const observing = f.sessions.closeDiagnostics(f.created.session_id);
@@ -116,7 +118,7 @@ it('close rejects pending messages and unsafe preflight before committing intent
   expect(await f.sessions.get(f.p, f.created.session_id)).toMatchObject({ state: 'ready', generation: 1 }); expect(f.api.closeRuntime).not.toHaveBeenCalled();
 });
 it('failed close intent persistence cannot terminate runtime', async () => {
-  const f = await fixture(); const spy = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk full'); });
+  const f = await fixture(); const spy = spySqliteCommits().mockImplementationOnce(() => { throw new Error('disk full'); });
   await expect(f.sessions.closeSession(f.p, f.created.session_id, 1, 'close')).rejects.toThrow('disk full'); spy.mockRestore();
   expect(f.api.closeRuntime).not.toHaveBeenCalled(); expect(await f.sessions.get(f.p, f.created.session_id)).toMatchObject({ state: 'ready', generation: 1 });
 });
@@ -157,7 +159,7 @@ it('same close key keeps the original interrupted destruction snapshot after res
   expect(perform).toHaveBeenCalledTimes(2); expect(perform).toHaveBeenLastCalledWith(expect.anything(), true);
 });
 it('released metadata can be renamed without creating runtime and restore uses persistent name', async () => {
-  const f = await fixture(); const doc = JSON.parse(fs.readFileSync(f.file, 'utf8')); doc.sessions[0].state = 'released'; doc.sessions[0].runtime_present = false; doc.sessions[0].terminal_binding = null; fs.writeFileSync(f.file, JSON.stringify(doc)); f.setExists(false);
+  const f = await fixture(); const doc = readStoredFixture(f.file); doc.sessions[0].state = 'released'; doc.sessions[0].runtime_present = false; doc.sessions[0].terminal_binding = null; writeStoredFixture(f.file,doc); f.setExists(false);
   const restarted = f.restart(); const r = await restarted.rename(f.p, f.created.session_id, 1, 'Persistent', 'name');
   expect(r).toMatchObject({ name: 'Persistent', state: 'released', generation: 2 }); expect(f.api.restore).not.toHaveBeenCalled();
   await restarted.restore(f.p, r.session_id, 'restore'); expect(f.api.restore).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'Persistent' }), expect.anything(), expect.anything());
@@ -182,14 +184,12 @@ it.skipIf(process.platform !== 'linux')('reads current Linux start identity and 
 });
 
 it('a lost closed-state disk commit replays only reconciliation after restart', async () => {
-  const f = await fixture(); let fail = true;
-  const original = fs.renameSync;
-  const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
-    if (to === f.file && fail && JSON.parse(fs.readFileSync(from, 'utf8')).sessions[0].state === 'closed') { fail = false; throw new Error('closed commit lost'); }
-    return original(from, to);
+  const f = await fixture();
+  const spy=spySqliteCommits().mockImplementation((_sql,db)=>{
+    if (db.prepare("SELECT text FROM state_nodes WHERE path='/sessions/0/state'").get()?.text === 'closed') throw new Error('closed commit lost');
   });
   await expect(f.sessions.closeSession(f.p, f.created.session_id, 1, 'close')).rejects.toThrow('closed commit lost'); spy.mockRestore();
-  expect(JSON.parse(fs.readFileSync(f.file, 'utf8')).sessions[0].state).toBe('closing');
+  expect(readStoredFixture(f.file).sessions[0].state).toBe('closing');
   const restarted = f.restart(); const current = await restarted.get(f.p, f.created.session_id);
   expect(current).toMatchObject({ state: 'closed', runtime_present: false, generation: 2 });
   expect(await restarted.closeSession(f.p, f.created.session_id, 1, 'close')).toEqual(current);

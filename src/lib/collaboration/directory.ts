@@ -62,6 +62,7 @@ export class CollaborationDirectory {
   private disposed = false;
   private peerTimer: ReturnType<typeof setTimeout> | undefined;
   private lastPeerAttempt = -Infinity;
+  private lastLocalLoadedAt = 0;
   private generation = 0;
   private localHealthy = false;
 
@@ -106,6 +107,15 @@ export class CollaborationDirectory {
     if (value) for (const listener of this.listeners) listener(value);
   }
 
+  loadIfStale(maxAgeMs = 7500): Promise<CollaborationDirectoryData> {
+    if (this.disposed) return Promise.reject(new Error('协作连接已切换，请重新加载'));
+    if (this.localInFlight) return this.localInFlight;
+    if (this.localHealthy && this.local && Date.now() - this.lastLocalLoadedAt < maxAgeMs) {
+      return Promise.resolve(this.snapshot()!);
+    }
+    return this.load();
+  }
+
   load(): Promise<CollaborationDirectoryData> {
     if (this.disposed) return Promise.reject(new Error('协作连接已切换，请重新加载'));
     if (this.localInFlight) return this.localInFlight;
@@ -117,11 +127,13 @@ export class CollaborationDirectory {
       if (!Array.isArray(data.groups) || !Array.isArray(data.sessions)) throw new Error('协作会话响应无效，请更新服务后重试');
       this.local = data;
       this.localHealthy = true;
+      this.lastLocalLoadedAt = Date.now();
       this.emit();
       return this.snapshot()!;
     }).catch((error) => {
       if (generation === this.generation) {
         this.localHealthy = false;
+        this.lastLocalLoadedAt = 0;
         this.remote = this.remote.map(session => ({ ...session, status: 'offline', serviceConnected: false }));
       }
       throw error;
@@ -134,6 +146,7 @@ export class CollaborationDirectory {
     this.generation++;
     this.localInFlight = null;
     this.localHealthy = false;
+    this.lastLocalLoadedAt = 0;
   }
 
   refreshPeers(force = false): void {

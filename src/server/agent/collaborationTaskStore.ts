@@ -2,8 +2,7 @@ import { jsonDraft } from '../utils/jsonDraft.js';
 import { SqliteDocumentStore } from '../utils/sqliteDocumentStore.js';
 import { GOAL_EXPERIENCE_GUIDE } from './collaborationTaskGuidance.js';
 import { randomBytes, createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { JsonStorageBudget, type JsonStorageOptions } from '../utils/jsonStorageBudget.js';
+import { type JsonStorageOptions } from '../utils/jsonStorageBudget.js';
 import { collaborationResultPresentation } from './collaborationResultPresentation.js';
 import { taskExecution, taskPurpose } from './collaborationTaskPurpose.js';
 import { CollaborationError } from './collaborationProtocol.js';
@@ -102,39 +101,38 @@ function validateSnapshot(task: CollaborationTask): void {
 /** Atomic document writes keep decisions and their outgoing messages in one transaction. */
 export class CollaborationTaskStore {
   private listeners = new Set<() => void>();
+  private changeSeq = 0;
+  get version(): number { return this.changeSeq; }
   subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   snapshot(): CollaborationTask[] { return structuredClone(this.document.tasks); }
   private document: TaskDocument = { version: 1, tasks: [], outbox: [], requests: {} };
-  private storage: JsonStorageBudget;
-  private database?: SqliteDocumentStore;
+  private database: SqliteDocumentStore;
   constructor(file: string, options: JsonStorageOptions = {}) {
-    this.storage = new JsonStorageBudget(file, 'collaboration-tasks', 'VEYMUX_TASK_STORAGE_MAX_BYTES', 64 * 1024 * 1024,
-      () => new CollaborationError('TASK_STORAGE_FULL', '任务新增内容达到容量预算；已有任务仍可确认、收尾或关闭，管理员可配置 VEYMUX_TASK_STORAGE_MAX_BYTES', 409), options);
-    if (options.backend === 'sqlite') this.database = new SqliteDocumentStore(file, 'collaboration-tasks', 'VEYMUX_TASK_STORAGE_MAX_BYTES', 64 * 1024 * 1024,
+    this.database = new SqliteDocumentStore(file, 'collaboration-tasks', 'VEYMUX_TASK_STORAGE_MAX_BYTES', 64 * 1024 * 1024,
       () => new CollaborationError('TASK_STORAGE_FULL', '任务新增内容达到容量预算；已有任务仍可确认、收尾或关闭', 409), { ...options, immutableRecords: true },
       value => { const doc = value as Partial<TaskDocument>; if (!doc || doc.version !== 1 || !Array.isArray(doc.tasks) || !Array.isArray(doc.outbox) || !doc.requests) throw new Error('Invalid legacy task document'); });
     try {
-      const doc = this.database ? this.database.read<TaskDocument>() ?? this.document : JSON.parse(readFileSync(file, 'utf8')) as TaskDocument;
+      const doc = this.database.read<TaskDocument>() ?? this.document;
       if (doc.version !== 1 || !Array.isArray(doc.tasks) || !Array.isArray(doc.outbox) || !doc.requests) throw new Error('任务记录格式无效');
       this.document = doc;
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
-  storageStatus() { return this.database?.status() ?? this.storage.status(); }
+  storageStatus() { return this.database.status(); }
   close(): void { this.database?.close(); }
   private transaction<T>(mutate: (doc: TaskDocument) => T, origin?: TaskOrigin, control = false): T {
-    const draft = this.database ? jsonDraft(this.document) : undefined;
+    const draft = jsonDraft(this.document);
     let next = draft?.value ?? structuredClone(this.document);
     const result = mutate(next);
-    const output = draft ? draft.unwrap(result) : result;
-    if (draft) next = draft.finish();
     if (origin) {
       const previous = new Set(this.document.tasks.flatMap(t => t.events.map(e => e.id)));
       for (const task of next.tasks) for (const event of task.events) if (!previous.has(event.id) && event.actor === null && event.source !== 'system') { event.source = 'integration'; event.origin = structuredClone(origin); }
     }
+    const output = draft.unwrap(result);
+    next = draft.finish();
     if (next.tasks.some(task => (this.database?.encodedSize(task) ?? Buffer.byteLength(JSON.stringify(task))) > 512_000)) throw new CollaborationError('TASK_HISTORY_LIMIT', '此任务记录达到 500 KiB，请建立后续任务并保留本任务为历史', 409);
-    if (this.database) this.database.write(next, control);
-    else this.storage.write(JSON.stringify(next), control);
+    this.database.write(next, control);
     this.document = next;
+    this.changeSeq++;
     for (const listener of this.listeners) { try { listener(); } catch { /* Durable sources allow the integration journal to retry. */ } }
     return structuredClone(output);
   }

@@ -1,3 +1,4 @@
+import { writeStoredFixture, storedFixtureText } from '../../../tests/helpers/storedState.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,7 +37,7 @@ it.each([
   });
   try {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    fs.writeFileSync(path.join(stateDirectory, 'server.json'), JSON.stringify({ pid: process.pid, host: '127.0.0.1', scheme: 'http', port: (server.address() as { port: number }).port, localApiToken: 'isolated-test-token' }));
+    writeStoredFixture(path.join(stateDirectory, 'server.json'),{ pid: process.pid, host: '127.0.0.1', scheme: 'http', port: (server.address() as { port: number }).port, localApiToken: 'isolated-test-token' });
     const preload = path.join(directory, 'preload.mjs');
     fs.writeFileSync(preload, "import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; os.homedir = () => process.env.VEYMUX_COLLAB_TEST_DIRECTORY; syncBuiltinESMExports();");
     const tmux = path.join(directory, 'tmux-fixture');
@@ -59,9 +60,9 @@ it.each([
       return;
     }
     expect(result.code).toBe(0);
-    expect(result.stderr).toBe('');
+    expect(result.stderr.replace(/\(node:\d+\) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(?:\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)\n)?/g,'')).toBe('');
     expect(JSON.parse(result.stdout)).toMatchObject({ groups: [{ id: 'original-group' }], source: { sessionId: 'original-peer' } });
-    expect(fs.readFileSync(groupsFile, 'utf8')).toBe(legacy);
+    expect(storedFixtureText(groupsFile)).toBe(legacy);
     expect(resolveCollaborationSessionId({ backendSessionId: 'obsolete-backend' }, records, routing)).toBeNull();
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -81,7 +82,7 @@ it('preserves real process timeout codes and drains large piped inbox JSON', asy
   try {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     fs.mkdirSync(path.join(directory, '.veymux'));
-    fs.writeFileSync(path.join(directory, '.veymux/server.json'), JSON.stringify({ pid: process.pid, host: '127.0.0.1', scheme: 'http', port: (server.address() as { port: number }).port, localApiToken: 'isolated-test-token' }));
+    writeStoredFixture(path.join(directory, '.veymux/server.json'),{ pid: process.pid, host: '127.0.0.1', scheme: 'http', port: (server.address() as { port: number }).port, localApiToken: 'isolated-test-token' });
     const preload = path.join(directory, 'preload.mjs');
     fs.writeFileSync(preload, "import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; os.homedir = () => process.env.VEYMUX_COLLAB_TEST_DIRECTORY; syncBuiltinESMExports();");
     const run = (args: string[]) => new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
@@ -94,11 +95,11 @@ it('preserves real process timeout codes and drains large piped inbox JSON', asy
       child.on('error', reject); child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
     });
     const timeout = await run(['send', 'peer', 'task', '--wait-until', 'delivered', '--timeout', '100ms']);
-    expect(timeout.stderr).toBe('');
+    expect(timeout.stderr.replace(/\(node:\d+\) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(?:\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)\n)?/g,'')).toBe('');
     expect(timeout.code).toBe(2);
     expect(JSON.parse(timeout.stdout)).toMatchObject({ message_id: 'queued-message', code: 'WAIT_TIMEOUT' });
     const inbox = await run(['inbox']);
-    expect(inbox.stderr).toBe(''); expect(inbox.code).toBe(0);
+    expect(inbox.stderr.replace(/\(node:\d+\) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(?:\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)\n)?/g,'')).toBe(''); expect(inbox.code).toBe(0);
     expect(JSON.parse(inbox.stdout).messages[0].content.length).toBe(320_000);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

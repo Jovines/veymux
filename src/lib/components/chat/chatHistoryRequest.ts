@@ -2,6 +2,9 @@ import { currentSecureClient, savedConnection } from '../../federation/browserIn
 import { readChatSnapshot } from './chatSnapshot';
 import type { ChatMessage } from './chatMessages';
 export const CHAT_HISTORY_PAGE_SIZE = 30;
+// Open with a few recent exchanges. Rendering a full older page on the swipe
+// release frame can block touch input on phones with long Markdown replies.
+export const CHAT_HISTORY_INITIAL_PAGE_SIZE = 12;
 export interface ChatHistoryQuery { before?: string; after?: string; around?: string; requestId?: string }
 export interface ChatHistoryPage { hasOlder: boolean; hasNewer: boolean; mode: 'latest' | 'before' | 'after' | 'around' }
 export interface ChatHistoryPayload {
@@ -25,7 +28,8 @@ function start(id: string, revision?: string, warming = false, query: ChatHistor
   if (existing && (existing.client !== currentSecureClient() || !existing.consumed && existing.queryKey !== queryKey)) existing.controller.abort();
   const controller = new AbortController();
   const entry: Request = { queryKey, client: currentSecureClient(), controller, warm: false, consumed: false, promise: undefined! };
-  const params = new URLSearchParams({ limit: String(CHAT_HISTORY_PAGE_SIZE), replyContext: '1', ...query, ...(revision ? { revision } : {}) });
+  const pageSize = query.before || query.after || query.around ? CHAT_HISTORY_PAGE_SIZE : CHAT_HISTORY_INITIAL_PAGE_SIZE;
+  const params = new URLSearchParams({ limit: String(pageSize), replyContext: '1', ...query, ...(revision ? { revision } : {}) });
   const url = `/api/terminal/${encodeURIComponent(id)}/chat?${params}`;
   entry.promise = (async () => {
     const response = await fetch(url, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) });

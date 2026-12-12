@@ -1,4 +1,5 @@
 import { focusKeyboardInput } from '../../hooks/nativeKeyboardLayout';
+import { subscribeTerminalOutput, useTerminalStore } from '../../stores/useTerminalStore';
 import { isKeyboardLayerOpen } from '../../hooks/useKeyboardLayer';
 import { canRestoreFocus, isFocusTargetAvailable } from '../../utils/focusOwnership';
 import { clipboardEventContent, readClipboardContent } from '../../terminal/clipboardContent';
@@ -317,6 +318,7 @@ export interface TerminalViewportProps {
   /** Foreground pane selection; every navigation route converges here. */
   isActive?: boolean;
   chunks: TerminalChunk[];
+  imperativeOutput?: boolean;
   onInput: (data: string, options?: TerminalViewportInputOptions) => void | Promise<boolean>;
   onResize: (cols: number, rows: number, seq: number) => void;
   onFlowControl?: (paused: boolean) => void;
@@ -666,6 +668,7 @@ const TerminalViewportInner = React.forwardRef<TerminalController, TerminalViewp
       isLayoutVisible = true,
       isActive = true,
       chunks,
+      imperativeOutput = false,
       onInput,
       onResize,
       onFlowControl,
@@ -3180,6 +3183,9 @@ const TerminalViewportInner = React.forwardRef<TerminalController, TerminalViewp
     const lastResumeAtRef = React.useRef(0);
     // 同 reason 的 pending rAF 句柄：连续调用只保留最后一次
     const pendingReasonRafRef = React.useRef<Map<RefreshReason, number>>(new Map());
+    // 独立的 scrollToBottom rAF 句柄：绝不能与 pendingReasonRafRef 共用同一个 Map，
+    // 否则 scroll 回调执行完不删 key 会永久锁死同 reason 的后续 requestRefresh（如重连后的 'connected'）。
+    const pendingScrollRafRef = React.useRef<Map<RefreshReason, number>>(new Map());
     // pending rAF 对应的最后一次 options；桌面滚轮可据此同步 flush resize。
     const pendingReasonOptionsRef = React.useRef<Map<RefreshReason, RefreshOptions>>(new Map());
     // 服务端 ACK / pty-size 广播确认过的尺寸，以及当前等待 ACK 的最新请求。
@@ -3223,6 +3229,9 @@ const TerminalViewportInner = React.forwardRef<TerminalController, TerminalViewp
       const map = pendingReasonRafRef.current;
       map.forEach((id) => cancelAnimationFrame(id));
       map.clear();
+      const scrollMap = pendingScrollRafRef.current;
+      scrollMap.forEach((id) => cancelAnimationFrame(id));
+      scrollMap.clear();
       pendingReasonOptionsRef.current.clear();
     }, []);
 
@@ -3354,7 +3363,6 @@ const TerminalViewportInner = React.forwardRef<TerminalController, TerminalViewp
       (reason: string) => {
         const terminal = terminalRef.current;
         if (!terminal || !isLayoutVisibleRef.current || !geometryRef.current?.dimensions) return;
-        if (!sessionReadyRef.current) return;
         // 仅在前台可见的客户端主动推：后台标签 / 锁屏的手机绝不能跟在线端
         // 互相拉扯。
         if (typeof document !== 'undefined' && (document.visibilityState !== 'visible' || !isWorkspaceActive())) {
@@ -3363,6 +3371,7 @@ const TerminalViewportInner = React.forwardRef<TerminalController, TerminalViewp
         const now = Date.now();
         const wasOwner = ownsResizeRef.current;
         ownsResizeRef.current = true;
+        if (!sessionReadyRef.current) return;
         // 本端短时间内已经检查过一次：交互高频时降频，避免无意义的尺寸比较。
         if (wasOwner && now - lastEnsureSizeAtRef.current < ENSURE_SIZE_THROTTLE_MS) {
           return;
@@ -3483,7 +3492,11 @@ const TerminalViewportInner = React.forwardRef<TerminalController, TerminalViewp
         const shouldScrollToBottom =
           !options.skipScrollToBottom && reason !== 'resize' && reason !== 'dpr-change';
         if (shouldScrollToBottom) {
+          const scrollMap = pendingScrollRafRef.current;
+          const prev = scrollMap.get(reason);
+          if (prev !== undefined) cancelAnimationFrame(prev);
           const raf = requestAnimationFrame(() => {
+            if (scrollMap.get(reason) === raf) scrollMap.delete(reason);
             const t = terminalRef.current;
             if (!t) return;
             if (t.buffer.active.type === 'alternate') return;
@@ -3491,11 +3504,7 @@ const TerminalViewportInner = React.forwardRef<TerminalController, TerminalViewp
               t.scrollToBottom();
             } catch { /* ignore */ }
           });
-          // 存进 pendingReasonRafRef 以便 unmount 时一起取消
-          const map = pendingReasonRafRef.current;
-          const prev = map.get(reason);
-          if (prev !== undefined) cancelAnimationFrame(prev);
-          map.set(reason, raf);
+          scrollMap.set(reason, raf);
         }
       },
       [
@@ -4423,13 +4432,14 @@ const TerminalViewportInner = React.forwardRef<TerminalController, TerminalViewp
       } catch { /* ignored */ }
     }, [onTmuxScroll, terminalReadyVersion]);
 
-    React.useEffect(() => {
+    const processChunksRef = React.useRef<(nextChunks: TerminalChunk[]) => void>(() => {});
+    processChunksRef.current = (nextChunks: TerminalChunk[]) => {
       const terminal = terminalRef.current;
       if (!terminal) {
         return;
       }
 
-      if (chunks.length === 0) {
+      if (nextChunks.length === 0) {
         if (!onTmuxScroll && lastProcessedChunkIdRef.current !== null) {
           terminal.reset();
           resetWriteState();
@@ -4448,15 +4458,15 @@ const TerminalViewportInner = React.forwardRef<TerminalController, TerminalViewp
       if (onTmuxScroll) {
         // The tmux queue drops parsed chunks. A missing previous id means
         // consumption, not a request to replay the remaining transcript.
-        pending = chunks.filter(chunk => lastProcessedId === null || chunk.id > lastProcessedId);
+        pending = nextChunks.filter(chunk => lastProcessedId === null || chunk.id > lastProcessedId);
       } else if (lastProcessedId === null) {
-        pending = chunks;
+        pending = nextChunks;
       } else {
-        const lastProcessedIndex = chunks.findIndex((chunk) => chunk.id === lastProcessedId);
+        const lastProcessedIndex = nextChunks.findIndex((chunk) => chunk.id === lastProcessedId);
         if (lastProcessedIndex >= 0) {
-          pending = chunks.slice(lastProcessedIndex + 1);
+          pending = nextChunks.slice(lastProcessedIndex + 1);
         } else {
-          pending = chunks;
+          pending = nextChunks;
           bufferReplaced = true;
         }
       }
@@ -4474,8 +4484,22 @@ const TerminalViewportInner = React.forwardRef<TerminalController, TerminalViewp
       }
 
       if (pending.length) lastProcessedChunkIdRef.current = pending[pending.length - 1].id;
+    };
+
+    React.useEffect(() => {
+      const sourceChunks = imperativeOutput && sessionId
+        ? (useTerminalStore.getState().sessions.get(sessionId)?.bufferChunks ?? chunks)
+        : chunks;
+      processChunksRef.current(sourceChunks);
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [chunks, terminalReadyVersion, enqueueWrite, requestRefresh, resetWriteState, onTmuxScroll]);
+    }, [chunks, imperativeOutput, sessionId, terminalReadyVersion, enqueueWrite, requestRefresh, resetWriteState, onTmuxScroll]);
+
+    React.useEffect(() => {
+      if (!imperativeOutput || !sessionId) return;
+      return subscribeTerminalOutput(sessionId, (nextChunks) => {
+        processChunksRef.current(nextChunks);
+      });
+    }, [imperativeOutput, sessionId]);
 
     React.useImperativeHandle(
       ref,

@@ -1,7 +1,8 @@
+import { readStoredFixture } from '../../../tests/helpers/storedState.js';
 import { markEncryptedRequest } from '../federation/requestContext.js';
 import type { Request } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createIdentity } from '../federation/secureProtocol.js';
@@ -56,7 +57,7 @@ describe('server collaboration delivery', () => {
     f.stores[1].markRead([message.id]);
     await new Promise(resolve => setTimeout(resolve, 1050)); f.transports[0].wake();
     await vi.waitFor(() => expect(f.stores[0].receipt(message.id).status).toBe('delivered'));
-    expect(JSON.parse(readFileSync(join(f.dir, 'peers0.json'), 'utf8')).bindings).toHaveLength(2);
+    expect(readStoredFixture(join(f.dir, 'peers0.json')).bindings).toHaveLength(2);
   });
   it('retries a lost receipt with the same ID without repeating terminal delivery', async () => {
     const f = await setup(); f.configure(); f.loseReceipt();

@@ -1,5 +1,4 @@
-import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { readSqliteValue, writeSqliteValue, getSqliteValueToken } from '../utils/sqliteValue.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { DirectTargetConfig } from './directRoutes.js';
 import { relayServiceMetadata, type RelayServiceMetadata } from './serviceMetadata.js';
@@ -18,28 +17,43 @@ export class RouteAccess {
   selfRelayMetadata(serviceId: string): RelayServiceMetadata { return { ...this.serviceMetadata.get(serviceId) }; }
   constructor(private filePath: string, private now: () => number = Date.now, private canRouteSubject: (subjectId: string, serviceId: string) => boolean = () => false,
     private additionalTargets: () => DirectTargetConfig[] = () => [], private additionalTargetIds: () => string[] = () => []) {}
+  private cachedRegistryToken: string | null = null;
+  private cachedRegistry: { relays: RelayRecord[]; directTargets: DirectTargetConfig[] } = { relays: [], directTargets: [] };
   private registry(): { relays: RelayRecord[]; directTargets: DirectTargetConfig[] } {
+    const token = getSqliteValueToken(this.filePath);
+    if (token === this.cachedRegistryToken) return this.cachedRegistry;
     const empty = { relays: [], directTargets: [] };
     try {
-      const data = JSON.parse(readFileSync(this.filePath, 'utf8'));
+      const data = readSqliteValue<{ relays?:RelayRecord[]; directTargets?:DirectTargetConfig[] }>(this.filePath);
+      const nextToken = getSqliteValueToken(this.filePath);
       if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).some(k => !['relays', 'directTargets'].includes(k))
-        || (data.relays !== undefined && !Array.isArray(data.relays)) || (data.directTargets !== undefined && !Array.isArray(data.directTargets))) return empty;
+        || (data.relays !== undefined && !Array.isArray(data.relays)) || (data.directTargets !== undefined && !Array.isArray(data.directTargets))) {
+        this.cachedRegistry = empty; this.cachedRegistryToken = nextToken; return empty;
+      }
       const relays = data.relays ?? [], directTargets = data.directTargets ?? [];
-      if (relays.length > 64 || directTargets.length > 64) return empty;
+      if (relays.length > 64 || directTargets.length > 64) { this.cachedRegistry = empty; this.cachedRegistryToken = nextToken; return empty; }
       const ids = new Set<string>();
       for (const r of relays) {
-        if (!r || Object.keys(r).some(k => !['id', 'token', 'targets'].includes(k)) || !validId(r.id) || ids.has(r.id) || typeof r.token !== 'string' || r.token.length < 32 || /[\r\n]/.test(r.token) || !Array.isArray(r.targets) || r.targets.length > 64 || !r.targets.every(validId)) return empty;
+        if (!r || Object.keys(r).some(k => !['id', 'token', 'targets'].includes(k)) || !validId(r.id) || ids.has(r.id) || typeof r.token !== 'string' || r.token.length < 32 || /[\r\n]/.test(r.token) || !Array.isArray(r.targets) || r.targets.length > 64 || !r.targets.every(validId)) {
+          this.cachedRegistry = empty; this.cachedRegistryToken = nextToken; return empty;
+        }
         ids.add(r.id);
       }
       const targetIds = new Set<string>();
       for (const target of directTargets) {
         if (!target || typeof target !== 'object' || Array.isArray(target) || Object.keys(target).some(key => !['serviceId', 'url', 'caPath', 'label'].includes(key))
-          || (target.label !== undefined && (typeof target.label !== 'string' || target.label.length > 120)) || !validId(target.serviceId) || targetIds.has(target.serviceId) || typeof target.url !== 'string' || (target.caPath !== undefined && typeof target.caPath !== 'string')) return empty;
+          || (target.label !== undefined && (typeof target.label !== 'string' || target.label.length > 120)) || !validId(target.serviceId) || targetIds.has(target.serviceId) || typeof target.url !== 'string' || (target.caPath !== undefined && typeof target.caPath !== 'string')) {
+          this.cachedRegistry = empty; this.cachedRegistryToken = nextToken; return empty;
+        }
         const url = new URL(target.url);
-        if (!['https:', 'wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || !['/', '/api/federation/secure'].includes(url.pathname)) return empty;
+        if (!['https:', 'wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || !['/', '/api/federation/secure'].includes(url.pathname)) {
+          this.cachedRegistry = empty; this.cachedRegistryToken = nextToken; return empty;
+        }
         targetIds.add(target.serviceId);
       }
-      return { relays, directTargets };
+      this.cachedRegistry = { relays, directTargets };
+      this.cachedRegistryToken = nextToken;
+      return this.cachedRegistry;
     } catch { return empty; }
   }
   private relays(): RelayRecord[] { return this.registry().relays; }
@@ -108,7 +122,7 @@ export class RouteAccess {
     const url = new URL(target.url);
     if (!validId(target.serviceId) || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new Error('INVALID_DIRECT_TARGET');
     let data: { relays?: RelayRecord[]; directTargets?: DirectTargetConfig[] };
-    try { data = JSON.parse(readFileSync(this.filePath, 'utf8')); }
+    try { data = readSqliteValue(this.filePath) ?? {}; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; data = {}; }
     const registry = this.registry();
     if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).some(key => !['relays', 'directTargets'].includes(key))
@@ -117,9 +131,7 @@ export class RouteAccess {
     if (this.hasConfiguredTarget(target.serviceId)) return;
     if (registry.directTargets.length >= 64) throw new Error('ROUTE_TARGET_LIMIT');
     data.directTargets = [...registry.directTargets, { serviceId: target.serviceId, url: url.origin }];
-    mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 });
-    const temporary = `${this.filePath}.tmp`;
-    writeFileSync(temporary, JSON.stringify(data, null, 2), { mode: 0o600 }); renameSync(temporary, this.filePath);
+    writeSqliteValue(this.filePath, data);
   }
   configuredDirectTargets(): DirectTargetConfig[] {
     const explicit = this.registry().directTargets;

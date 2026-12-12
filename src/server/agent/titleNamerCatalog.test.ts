@@ -5,6 +5,7 @@ import {
   nativeTitleCommandEnv,
   normalizeDiscoveredModelCatalog,
   parseClaudeSupportedModels,
+  parsePiSupportedModels,
   recommendTitleModel,
   shouldRunPluginTitleCommands,
 } from './titleNamerCatalog.js';
@@ -53,6 +54,32 @@ describe('title namer catalog', () => {
 
   it('does not invent Claude models when the CLI gives no catalog', () => {
     expect(parseClaudeSupportedModels('Unknown model')).toEqual([]);
+  });
+
+  it('parses provider/model rows from pi --list-models output', () => {
+    const models = parsePiSupportedModels([
+      'provider      model               context  max-out  thinking  images',
+      'local         qwen4-35b           524.3K   16.4K    yes       yes',
+      'openai        gpt-5.4-mini        272K     128K     yes       yes',
+      'local         qwen4-35b           524.3K   16.4K    yes       yes',
+      'invalid       ../escape           100K     10K      no        no',
+    ].join('\n'));
+    expect(models).toEqual([
+      {
+        id: 'local/qwen4-35b',
+        displayName: 'local/qwen4-35b',
+        description: 'context 524.3K, max-out 16.4K',
+        isDefault: false,
+        isEconomical: false,
+      },
+      {
+        id: 'openai/gpt-5.4-mini',
+        displayName: 'openai/gpt-5.4-mini',
+        description: 'context 272K, max-out 128K',
+        isDefault: false,
+        isEconomical: false,
+      },
+    ]);
   });
 
   it('uses explicit economical metadata and never guesses price from descriptions', () => {

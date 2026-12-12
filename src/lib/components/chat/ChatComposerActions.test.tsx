@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ChatComposerActions } from './ChatComposerActions';
+import { OptionalFeaturesContext } from '../../optionalFeatures';
 import { SessionCapabilitiesContext } from '../../federation/ShareAccessContext';
 import { sharedSessionCapabilities } from '../../federation/sessionCapabilities';
 import { useTerminalStore } from '../../stores/useTerminalStore';
@@ -93,4 +94,15 @@ it('keeps compression settings unavailable while a file is being processed', () 
   fireEvent.click(screen.getByRole('button', { name: '更多会话操作' }));
   const option = screen.getByRole('menuitem', { name: '媒体压缩设置' });
   expect(option.hasAttribute('disabled')).toBe(true); fireEvent.click(option); expect(open).not.toHaveBeenCalled();
+});
+it('hides todo guidance when the todos optional feature is disabled', () => {
+  render(
+    <OptionalFeaturesContext.Provider value={{ workspaces: false, todos: false }}>
+      <section data-session-chat><ChatComposerActions sessionId="target" active canWrite /></section>
+    </OptionalFeaturesContext.Provider>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: '更多会话操作' }));
+  expect(screen.queryByRole('menuitem', { name: '插入待办提示' })).toBeNull();
+  expect(screen.getByRole('menuitem', { name: '复制当前目录' })).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: '分享这个会话' })).toBeTruthy();
 });

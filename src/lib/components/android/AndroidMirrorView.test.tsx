@@ -1,10 +1,11 @@
+import { AndroidMirrorDock } from './AndroidMirrorDock';
 // @vitest-environment jsdom
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { normalizeAndroidQuality, startAndroidRecording, stopAndroidRecording, listAndroidRecordings, listAndroidDevices } from '../../android/api';
 import { uploadFiles, updateSettings, getSettings } from '../../terminal/api';
-import { AndroidMirrorView, AndroidMirrorDock, ANDROID_DOCK_GROUP } from './AndroidMirrorView';
+import { AndroidMirrorView, ANDROID_DOCK_GROUP } from './AndroidMirrorView';
 import { useCollaborationPanelDock } from '../../stores/useCollaborationPanelDock';
 import { useAndroidRecordingDelivery } from '../../android/captureDelivery';
 

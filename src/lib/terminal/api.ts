@@ -1908,6 +1908,8 @@ export interface SettingsState {
   newSessionShortcutAction: 'agent' | 'terminal' | null;
   runningSessionButtonEnabled: boolean;
   attentionButtonEnabled: boolean;
+  workspacesEnabled: boolean;
+  todosEnabled: boolean;
   collaborationFloatingGroupId: string | null;
   serviceSwitcherExpanded: boolean;
   fileSortModes: Record<string, 'modified'>;
@@ -1922,7 +1924,7 @@ export interface SettingsState {
 
 let settingsRequest: Promise<SettingsState> | null = null;
 let settingsSnapshot: { value: SettingsState; readAt: number } | null = null;
-const STARTUP_READ_DEDUPE_MS = 1500;
+const STARTUP_READ_DEDUPE_MS = 15_000;
 
 export function getSettings(): Promise<SettingsState> {
   if (settingsSnapshot && Date.now() - settingsSnapshot.readAt < STARTUP_READ_DEDUPE_MS) {
@@ -1944,7 +1946,7 @@ export function getSettings(): Promise<SettingsState> {
   return settingsRequest;
 }
 
-export async function updateSettings(settings: { rightSidebarTabs?: Partial<NonNullable<SettingsState['rightSidebarTabs']>>; collaborationPanel?: { clientId: string; state: CollaborationPanelState }; androidPanel?: Partial<AndroidPanelSettingsState>; locale?: 'en' | 'zh'; preventSleep?: boolean; localAccess?: { name?: string; reset?: boolean }; contextDraftHeight?: { mobile?: number | null; desktop?: number | null }; autoRenameAgents?: string[]; autoRenameNamer?: string; autoRenameModels?: Record<string, string>; autoRenameIntervalMinutes?: number; autoRenamePromptPreference?: string; autoRenamePromptPayloadChars?: number; newSessionAgentSlug?: string | null; newSessionShortcutAction?: 'agent' | 'terminal' | null; runningSessionButtonEnabled?: boolean; attentionButtonEnabled?: boolean; collaborationFloatingGroupId?: string | null; serviceSwitcherExpanded?: boolean; fileSortModes?: Record<string, FileSortMode>; fileSortMode?: { path: string; mode: FileSortMode }; hideGitIgnoredRoot?: { rootPath: string; enabled: boolean }; gitIgnoreExceptions?: { rootPath: string; paths: string[] }; nestedGitScanRoot?: { rootPath: string; enabled: boolean }; pinnedExplorerRoots?: Record<string, Array<{ path: string; kind: 'file' | 'directory' }>>; pinnedExplorerRoot?: { rootPath: string; path: string; kind: 'file' | 'directory'; pinned: boolean }; pinnedExplorerRootsOrigin?: string; activeGitRepo?: { contextKey: string; repoRoot: string | null } }): Promise<SettingsState> {
+export async function updateSettings(settings: { rightSidebarTabs?: Partial<NonNullable<SettingsState['rightSidebarTabs']>>; collaborationPanel?: { clientId: string; state: CollaborationPanelState }; androidPanel?: Partial<AndroidPanelSettingsState>; locale?: 'en' | 'zh'; preventSleep?: boolean; localAccess?: { name?: string; reset?: boolean }; contextDraftHeight?: { mobile?: number | null; desktop?: number | null }; autoRenameAgents?: string[]; autoRenameNamer?: string; autoRenameModels?: Record<string, string>; autoRenameIntervalMinutes?: number; autoRenamePromptPreference?: string; autoRenamePromptPayloadChars?: number; newSessionAgentSlug?: string | null; newSessionShortcutAction?: 'agent' | 'terminal' | null; runningSessionButtonEnabled?: boolean; attentionButtonEnabled?: boolean; workspacesEnabled?: boolean; todosEnabled?: boolean; collaborationFloatingGroupId?: string | null; serviceSwitcherExpanded?: boolean; fileSortModes?: Record<string, FileSortMode>; fileSortMode?: { path: string; mode: FileSortMode }; hideGitIgnoredRoot?: { rootPath: string; enabled: boolean }; gitIgnoreExceptions?: { rootPath: string; paths: string[] }; nestedGitScanRoot?: { rootPath: string; enabled: boolean }; pinnedExplorerRoots?: Record<string, Array<{ path: string; kind: 'file' | 'directory' }>>; pinnedExplorerRoot?: { rootPath: string; path: string; kind: 'file' | 'directory'; pinned: boolean }; pinnedExplorerRootsOrigin?: string; activeGitRepo?: { contextKey: string; repoRoot: string | null } }): Promise<SettingsState> {
   const csrfTokenHeader = await getCsrfToken();
   const response = await fetch('/api/terminal/settings', {
     method: 'PUT',
@@ -2118,6 +2120,7 @@ export interface AgentHookInfo {
 
 export interface AgentLauncherInfo extends AgentIdentity {
   command: string;
+  yoloCommand?: string;
 }
 
 export async function getAgentLaunchers(): Promise<AgentLauncherInfo[]> {
@@ -2486,6 +2489,41 @@ export function isPreviewableVideoPath(filePath: string): boolean {
 // download in the browser.
 export function buildVideoPreviewUrl(filePath: string): string {
   return `/api/terminal/fs/video?path=${encodeURIComponent(filePath)}&action=view_file`;
+}
+
+const AUDIO_MIME_BY_EXT: Record<string, string> = {
+  '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.opus': 'audio/ogg',
+  '.flac': 'audio/flac', '.weba': 'audio/webm',
+};
+
+export function getAudioMimeTypeForPath(filePath: string): string | null {
+  const dotIndex = filePath.lastIndexOf('.');
+  return dotIndex < 0 ? null : AUDIO_MIME_BY_EXT[filePath.slice(dotIndex).toLowerCase()] ?? null;
+}
+
+export function isPreviewableAudioPath(filePath: string): boolean {
+  return getAudioMimeTypeForPath(filePath) !== null;
+}
+
+// Fetch through the page's authenticated transport. Media elements cannot use
+// that transport directly, so they receive only a local object URL.
+export async function readAudioPreviewBlob(filePath: string, signal?: AbortSignal, requestSlotId?: string, tooLargeMessage = 'Audio is too large to preview. Download it instead.') {
+  const params = new URLSearchParams({ path: filePath, action: 'view_file' });
+  if (requestSlotId) params.set('requestSlotId', requestSlotId);
+  const request = withRequestTimeout(signal, MODEL_PREVIEW_REQUEST_TIMEOUT_MS, 'Audio preview timed out.');
+  try {
+    const response = await fetch(`/api/terminal/fs/download?${params}`, { signal: request.signal });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({ error: 'Failed to load audio preview' }));
+      throw new Error(error.error || 'Failed to load audio preview');
+    }
+    const data = await readBoundedBlob(response, 64 * 1024 * 1024, tooLargeMessage);
+    const mimeType = getAudioMimeTypeForPath(filePath) ?? 'application/octet-stream';
+    return { blob: new Blob([data], { type: mimeType }), size: data.size, mimeType, modified: response.headers.get('Last-Modified') };
+  } finally {
+    request.cleanup();
+  }
 }
 
 // 3D model files (.stl/.glb/.gltf) render in an interactive three.js viewer.
@@ -4141,8 +4179,12 @@ export async function operationsRequest<T>(path: string, init?: RequestInit): Pr
 
 export type { CollaborationTaskView, TaskOperation, TaskCreateInput, TaskMember } from '../../server/agent/collaborationTaskTypes';
 type TaskView = import('../../server/agent/collaborationTaskTypes').CollaborationTaskView;
-export function listCollaborationTasks(groupId?: string, signal?: AbortSignal): Promise<{ tasks: TaskView[] }> {
-  return operationsRequest(`/collaboration-tasks${groupId ? `?group=${encodeURIComponent(groupId)}` : ''}`, signal ? { signal } : undefined);
+export function listCollaborationTasks(groupId?: string, signal?: AbortSignal, revision?: string): Promise<{ tasks?: TaskView[]; unchanged?: boolean; revision?: string }> {
+  const params = new URLSearchParams();
+  if (groupId) params.set('group', groupId);
+  if (revision) params.set('revision', revision);
+  const query = params.toString();
+  return operationsRequest(`/collaboration-tasks${query ? `?${query}` : ''}`, signal ? { signal } : undefined);
 }
 export function getCollaborationTask(taskId: string): Promise<{ task: TaskView }> {
   return operationsRequest(`/collaboration-tasks/${encodeURIComponent(taskId)}`);
@@ -4260,8 +4302,9 @@ export function setCollaborationGroupRules(groupId: string, input: { sessionId: 
   return operationsRequest(`/collaboration-groups/${encodeURIComponent(groupId)}/rules`, { method: 'POST', body: JSON.stringify(input) });
 }
 
-export function listCollaborationGroups(): Promise<CollaborationGroupsResponse> {
-  return currentCollaborationDirectory().load();
+export function listCollaborationGroups(options?: { maxAgeMs?: number }): Promise<CollaborationGroupsResponse> {
+  const dir = currentCollaborationDirectory();
+  return options?.maxAgeMs ? dir.loadIfStale(options.maxAgeMs) : dir.load();
 }
 
 export async function setCollaborationGroupArchived(group: CollaborationGroup, archived: boolean): Promise<CollaborationGroup> {

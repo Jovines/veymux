@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Copy, Eraser, History, ListTodo, MoreHorizontal, Share2, SlidersHorizontal } from 'lucide-react';
 import { useSessionCapabilities } from '../../federation/ShareAccessContext';
+import { useOptionalFeatures } from '../../optionalFeatures';
 import { currentSecureClient } from '../../federation/browserIntegration';
 import { openSessionShare } from '../../federation/accessEvents';
 import { getActiveKeyboardLayer } from '../../hooks/useKeyboardLayer';
@@ -14,7 +15,8 @@ import { useAppFeedback, type Feedback } from '../ui/AppFeedback';
 /** A small nonmodal menu: pointer use preserves the chat editor and its IME. */
 export function ChatComposerActions({ sessionId, active, canWrite, onOpen, onMediaSettings, mediaBusy = false, onClearDisplay, onRestoreDisplay, clearDisplayDisabled = false }: { sessionId: string; active: boolean; canWrite: boolean; onOpen?: () => void; onMediaSettings?: () => void; mediaBusy?: boolean; onClearDisplay?: () => void; onRestoreDisplay?: () => void; clearDisplayDisabled?: boolean }) {
   const capabilities = useSessionCapabilities();
-  const canInsert = capabilities.has('todo.guidance') && canWrite;
+  const { todos: todosEnabled } = useOptionalFeatures();
+  const canInsert = todosEnabled && capabilities.has('todo.guidance') && canWrite;
   const canCopy = capabilities.has('session.owner-menu');
   const canShare = capabilities.has('session.share');
   const canMedia = canWrite && !!onMediaSettings;

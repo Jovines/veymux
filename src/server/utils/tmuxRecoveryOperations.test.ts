@@ -1,3 +1,4 @@
+import { readStoredFixture } from '../../../tests/helpers/storedState.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,7 +25,7 @@ it('persists acceptance before work and enforces the global concurrency cap', as
     active -= 1;
   });
   const operation = await store.create({ incidentId: 'incident', sessionIds: ['a', 'b', 'c', 'd'], scope: { kind: 'sessions', sessionIds: ['a', 'b', 'c', 'd'] }, idempotencyKey: 'restore-1' });
-  expect(JSON.parse(await fs.readFile(file, 'utf8')).operations[0].items).toHaveLength(4);
+  expect(readStoredFixture(file).operations[0].items).toHaveLength(4);
   await vi.waitFor(() => expect(maxActive).toBe(2));
   expect(store.get(operation.id)).toMatchObject({ total: 4, running: 2, queued: 2 });
   while (store.get(operation.id)?.state !== 'succeeded') {

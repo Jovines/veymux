@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 
-/** Ensure native modules work even when installed with a restricted lifecycle
- * environment. --ignore-scripts/policy skips are repaired at first CLI start. */
+/** Migrate existing data and check the system tmux dependency. */
 
 import { createRequire } from 'module';
 
@@ -10,7 +9,6 @@ require_('./migrate-user-data.cjs').migrateUserData();
 
 const { checkTmux } = require_('./install-utils.cjs');
 // Terminal I/O uses tmux control mode over pipes, with no Node PTY addon.
-require_('./ensure-sqlite.cjs').ensureSqlite();
 console.log('\n=== Checking tmux ===');
 const tmux = checkTmux();
 if (tmux.ok) console.log(`  ✓ ${tmux.version}${tmux.installed ? ' (just installed)' : ''}`);

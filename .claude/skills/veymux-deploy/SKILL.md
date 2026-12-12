@@ -4,7 +4,7 @@ description: >-
   Veymux 部署到 9834 正式服务与可访问性验证。两类触发：(1) 改动需要用户验收——尤其
   手机/PWA 可感知的 UI/交互变化，交付验收前必须先部署 9834，不能只验证 dev 端口就收工；
   (2) 用户明确要安装/升级/重装/发布本机全局 veymux CLI。日常代码改动走快速路径
-  (build + install -g + 重启)，依赖/原生模块/首次安装走 install-local.sh 完整路径。
+  (build + install -g + 重启)，依赖变化/首次安装走 install-local.sh 完整路径。
   重启后须验证 prod 端口 9834、资产新鲜度(线上 bundle = 本地 dist)、HTTPS/CA、onboarding。
 user-invocable: true
 allowed-tools: Bash, Read
@@ -30,7 +30,7 @@ allowed-tools: Bash, Read
 ## 路径选择
 
 - **快速路径（默认）**：仅仓库代码变动（src/、i18n、样式），依赖未变。
-- **完整路径**：`package.json` 依赖变化、`node-pty` 原生模块问题、首次安装、快速路径失败时。
+- **完整路径**：`package.json` 依赖变化、首次安装、快速路径失败时。
 
 ## 快速路径（日常改动验收）
 
@@ -48,12 +48,12 @@ veymux --stop 2>&1 || true
 veymux              # 自身 daemonize，不要用 run_in_background
 ```
 
-## 完整路径（依赖/原生/首次）
+## 完整路径（依赖变化/首次）
 
 ```bash
 cd "$(git rev-parse --show-toplevel)"
-node -v               # 必须 >= 20，不够先切 nvm/fnm 等
-bash install-local.sh # npm install → rebuild node-pty → build → install -g .；timeout >= 1200000ms
+node -v               # 必须为 22.16+（22 LTS）或 24+，不够先切 nvm/fnm 等
+bash install-local.sh # npm install → build → install -g .；timeout >= 1200000ms
 ```
 
 重启（CLI 内部已处理——同上）：
@@ -118,9 +118,9 @@ openssl x509 -in ~/.veymux/certs/rootCA.pem -noout -dates -fingerprint
 
 ## 失败时的处理
 
-- **Node 版本错误**：切到 Node >=20 重来。
+- **Node 版本错误**：切到 Node 22.16+（22 LTS）或 24+ 重来。
 - **`npm run lint` 失败**：先修 TypeScript 错误。
-- **install-local.sh 失败**：多半是 `node-pty` 编译或 Node 版本。
+- **install-local.sh 失败**：检查 Node 版本、npm 安装日志和 tmux 可用性；终端与 SQLite 无需编译 Node 原生插件。
 - **`Empty reply from server`**：协议用错，9834 是 HTTPS，加 `--cacert`。
 - **STALE（资产新鲜度不过）**：确认 `npm install -g .` 真的执行了、重启的是 9834 对应的全局包；检查 `$(npm root -g)/veymux/dist` 的 mtime。
 - **onboarding 不通**：以 `veymux --status` 的 `Setup:` 为准，不要猜 `:9834/onboarding`。

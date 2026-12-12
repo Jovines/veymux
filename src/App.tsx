@@ -15,13 +15,16 @@ import { hasUnclaimedFocus } from './lib/utils/focusOwnership';
 import { CollaborationWorkspaceFrame } from './lib/components/CollaborationWorkspaceFrame';
 import { useCollaborationNavigation } from './lib/stores/useCollaborationNavigation';
 import { TodoNavigationButton } from './lib/components/todos/TodoNavigationButton';
+import { todoWorkspaceKey } from './lib/components/todos/TodoSessionDropTarget';
+import { useTodoWorkspace } from './lib/todos/workspace';
+import { OptionalFeaturesContext } from './lib/optionalFeatures';
 import { LoadingSpinner as RiLoaderLine, LoadingSpinner as RiLoaderCircle } from './lib/components/ui/Loading';
-import { MobileSetupGuide } from './lib/components/settings/MobileSetupGuide';
 import { useSessionOrderStore } from './lib/stores/useSessionOrderStore';
-import { ViewportDiagnostics } from './lib/components/terminal/ViewportDiagnostics';
 import { savedConnection, currentSecureClient, SECURE_STATE_EVENT } from './lib/federation/browserIntegration';
 import { consumeWorkspaceSession, getWorkspaceHost, reportWorkspace, activateServiceWorkspace, isWorkspaceActive } from './lib/services/workspaceHost';
 import React, { useEffect, useCallback, useState, useRef } from 'react';
+const MobileSetupGuide = React.lazy(() => import('./lib/components/settings/MobileSetupGuide').then(m => ({ default: m.MobileSetupGuide })));
+const ViewportDiagnostics = React.lazy(() => import('./lib/components/terminal/ViewportDiagnostics').then(m => ({ default: m.ViewportDiagnostics })));
 // test comment
 import { MultiTerminalView, type TerminalSessionInfo } from './lib/components/MultiTerminalView';
 import { SessionViewActions } from './lib/components/chat/SessionViewActions';
@@ -57,6 +60,8 @@ import {
   FolderOpen as RiFolderOpenLine,
   Cable as RiLinkLine,
   Type as RiFontSize,
+  Workflow as RiWorkflowLine,
+  ListTodo as RiListTodoLine,
 } from 'lucide-react';
 import { Droppable, Draggable, type DragStart, type DragUpdate, type DropResult, type DraggableProvidedDragHandleProps } from '@hello-pangea/dnd';
 import { useTerminalSettings } from './lib/hooks/useTerminalSettings';
@@ -116,18 +121,18 @@ import { SidebarVisibilityButton } from './lib/components/sidebar/SidebarVisibil
 import { DESKTOP_SIDEBAR_QUERY, clampDesktopLeftSidebarWidth } from './lib/utils/sidebarLayout';
 import { beginSidebarResize } from './lib/components/sidebar/sidebarResize';
 import { DeferredRightSidebar as RightSidebar } from './lib/components/sidebar/DeferredRightSidebar';
-import { AndroidMirrorDock } from './lib/components/android/AndroidMirrorView';
-import { QuotaView } from './lib/components/sidebar/QuotaView';
+import { AndroidMirrorDock } from './lib/components/android/AndroidMirrorDock';
+const QuotaView = React.lazy(() => import('./lib/components/sidebar/QuotaView').then(m => ({ default: m.QuotaView })));
 import { CodexQuotaBadge } from './lib/components/sidebar/CodexQuotaBadge';
 import { AgentTabIcon, AgentCountBadge, AgentCompactStatusOverlay, AgentFloatingSessionButtons } from './lib/components/AgentIndicators';
 import { shouldShowTuiLoading } from './lib/utils/agentAttention';
 import { type ToolbarSaveState } from './lib/components/settings/ToolbarPresetSettings';
-import { ToolbarSettingsDialog } from './lib/components/settings/ToolbarSettingsDialog';
+const ToolbarSettingsDialog = React.lazy(() => import('./lib/components/settings/ToolbarSettingsDialog').then(m => ({ default: m.ToolbarSettingsDialog })));
 import { createToolbarPresetWriter } from './lib/terminal/toolbarPresetWriter';
-import AgentHooksSettings from './lib/components/settings/AgentHooksSettings';
-import { VeymuxUpdateSettings } from './lib/components/settings/VeymuxUpdateSettings';
-import { ConnectionQualitySettings } from './lib/components/settings/ConnectionQualitySettings';
-import { ServerHealthSettings } from './lib/components/settings/ServerHealthSettings';
+const AgentHooksSettings = React.lazy(() => import('./lib/components/settings/AgentHooksSettings'));
+const VeymuxUpdateSettings = React.lazy(() => import('./lib/components/settings/VeymuxUpdateSettings').then(m => ({ default: m.VeymuxUpdateSettings })));
+const ConnectionQualitySettings = React.lazy(() => import('./lib/components/settings/ConnectionQualitySettings').then(m => ({ default: m.ConnectionQualitySettings })));
+const ServerHealthSettings = React.lazy(() => import('./lib/components/settings/ServerHealthSettings').then(m => ({ default: m.ServerHealthSettings })));
 import { NewSessionShortcut } from './lib/components/NewSessionShortcut';
 import { WorkspaceRetentionSettings } from './lib/components/settings/WorkspaceRetentionSettings';
 import { SettingsSections } from './lib/components/settings/SettingsSections';
@@ -150,6 +155,8 @@ const COLOR_THEME_CACHE_KEY = 'veymux-color-theme';
 const RIGHT_SIDEBAR_FILE_PREVIEW_OPEN_BY_SESSION_CACHE_KEY = 'veymux:right-sidebar:file-preview-open-by-session:v2';
 const RUNNING_SESSION_BUTTON_ENABLED_CACHE_KEY = 'veymux:running-session-button-enabled:v1';
 const ATTENTION_BUTTON_ENABLED_CACHE_KEY = 'veymux:attention-button-enabled:v1';
+const WORKSPACES_ENABLED_CACHE_KEY = 'veymux:workspaces-enabled:v1';
+const TODOS_ENABLED_CACHE_KEY = 'veymux:todos-enabled:v1';
 const MAX_RIGHT_SIDEBAR_FILE_PREVIEW_OPEN_ROOTS = 60;
 const DESKTOP_TAB_MENU_WIDTH = 280;
 const DESKTOP_TAB_MENU_MAX_HEIGHT = 420;
@@ -563,7 +570,7 @@ function App() {
   );
   // Hydrate settings from cache so the toggles show user's real choice on cold
   // start instead of flashing the defaults until the HTTP fetch resolves.
-  const cachedSettings = React.useRef<SettingsCacheDoc | null>(readCache(SETTINGS_CACHE_KEY, isSettingsCacheDoc)).current;
+  const [cachedSettings] = React.useState<SettingsCacheDoc | null>(() => readCache(SETTINGS_CACHE_KEY, isSettingsCacheDoc));
   const [preventSleep, setPreventSleep] = React.useState(cachedSettings?.preventSleep ?? false);
   const [networkAvailable, setNetworkAvailable] = React.useState(cachedSettings?.networkAvailable ?? true);
   const [pwaNotificationsEnabled, setPwaNotificationsEnabled] = React.useState(getStoredPwaNotificationsEnabled);
@@ -622,7 +629,7 @@ function App() {
   const fontSize = terminalSettings.fontSize;
   const rendererMode = terminalSettings.rendererMode;
   const [isDrawerOpen, setIsDrawerOpen] = React.useState(false);
-  const initialSessionChrome = React.useRef(readCachedSessionPersistenceSnapshot()).current;
+  const [initialSessionChrome] = React.useState(() => readCachedSessionPersistenceSnapshot());
   const [sessions, setSessions] = useState<TerminalSessionInfo[]>(() => initialSessionChrome.sessions.map((session) => ({
     id: session.sessionId,
     name: session.name,
@@ -631,8 +638,86 @@ function App() {
     tmuxSessionName: session.tmuxSessionName,
   })));
   const mainCollaborationGroup = useCollaborationNavigation(state => state.groupId);
-  const persistentWorkspacesOpen = useCollaborationNavigation(state => state.workspacesOpen);
-  const todoWorkspaceOpen = useCollaborationNavigation(state => state.todoOpen);
+  const rawPersistentWorkspacesOpen = useCollaborationNavigation(state => state.workspacesOpen);
+  const rawTodoWorkspaceOpen = useCollaborationNavigation(state => state.todoOpen);
+  const workspacesEnabledTouchedRef = useRef(false);
+  const [workspacesEnabled, setWorkspacesEnabled] = useState(() => (
+    readCache(
+      WORKSPACES_ENABLED_CACHE_KEY,
+      (value): value is boolean => typeof value === 'boolean',
+    ) ?? false
+  ));
+  const todosEnabledTouchedRef = useRef(false);
+  const [todosEnabled, setTodosEnabled] = useState(() => (
+    readCache(
+      TODOS_ENABLED_CACHE_KEY,
+      (value): value is boolean => typeof value === 'boolean',
+    ) ?? false
+  ));
+  const persistentWorkspacesOpen = workspacesEnabled && rawPersistentWorkspacesOpen;
+  const todoWorkspaceOpen = todosEnabled && rawTodoWorkspaceOpen;
+  const optionalFeatures = React.useMemo(
+    () => ({ workspaces: workspacesEnabled, todos: todosEnabled }),
+    [workspacesEnabled, todosEnabled],
+  );
+  const handleWorkspacesEnabledChange = useCallback(async (enabled: boolean) => {
+    const previous = workspacesEnabled;
+    workspacesEnabledTouchedRef.current = true;
+    setWorkspacesEnabled(enabled);
+    writeCache(WORKSPACES_ENABLED_CACHE_KEY, enabled);
+    if (!enabled && useCollaborationNavigation.getState().workspacesOpen) {
+      useCollaborationNavigation.getState().terminal();
+    }
+    try {
+      const result = await updateSettings({ workspacesEnabled: enabled });
+      const next = result.workspacesEnabled === true;
+      setWorkspacesEnabled(next);
+      writeCache(WORKSPACES_ENABLED_CACHE_KEY, next);
+    } catch {
+      setWorkspacesEnabled(previous);
+      writeCache(WORKSPACES_ENABLED_CACHE_KEY, previous);
+    }
+  }, [workspacesEnabled]);
+  const handleTodosEnabledChange = useCallback(async (enabled: boolean) => {
+    const previous = todosEnabled;
+    todosEnabledTouchedRef.current = true;
+    setTodosEnabled(enabled);
+    writeCache(TODOS_ENABLED_CACHE_KEY, enabled);
+    if (!enabled) {
+      if (useCollaborationNavigation.getState().todoOpen) {
+        useCollaborationNavigation.getState().terminal();
+      }
+      const scope = todoWorkspaceKey();
+      if (useTodoWorkspace.getState().views[scope]?.modal?.kind === 'recipient') {
+        useTodoWorkspace.getState().patch(scope, { modal: null });
+      }
+    }
+    try {
+      const result = await updateSettings({ todosEnabled: enabled });
+      const next = result.todosEnabled === true;
+      setTodosEnabled(next);
+      writeCache(TODOS_ENABLED_CACHE_KEY, next);
+    } catch {
+      setTodosEnabled(previous);
+      writeCache(TODOS_ENABLED_CACHE_KEY, previous);
+    }
+  }, [todosEnabled]);
+  React.useEffect(() => {
+    if (!workspacesEnabled && rawPersistentWorkspacesOpen) {
+      useCollaborationNavigation.getState().terminal();
+    }
+  }, [workspacesEnabled, rawPersistentWorkspacesOpen]);
+  React.useEffect(() => {
+    if (!todosEnabled && rawTodoWorkspaceOpen) {
+      useCollaborationNavigation.getState().terminal();
+    }
+    if (!todosEnabled) {
+      const scope = todoWorkspaceKey();
+      if (useTodoWorkspace.getState().views[scope]?.modal?.kind === 'recipient') {
+        useTodoWorkspace.getState().patch(scope, { modal: null });
+      }
+    }
+  }, [todosEnabled, rawTodoWorkspaceOpen]);
   const sessionDirectory = useSessionDirectory();
   const sessionLabels = React.useMemo(() => new Map(sessionDirectory.map(session => [session.sessionId, session])), [sessionDirectory]);
   React.useEffect(() => {
@@ -706,7 +791,8 @@ function App() {
   }, [desktopBridge]);
 
   useEffect(() => {
-    return useTerminalStore.subscribe((state) => {
+    return useTerminalStore.subscribe((state, prevState) => {
+      if (state.sessions === prevState.sessions) return;
       const next = pickTabTerminalSessions(state.sessions);
       setTerminalSessions((current) => (
         areTabTerminalSessionsEqual(current, next) ? current : next
@@ -1155,7 +1241,10 @@ function App() {
     });
   }, [activeSplitWorkspaceId, sidebarSessionId]);
 
-  const architectureLink = React.useRef(parseArchitectureLink(window.location.search) ?? consumeArchitectureLink(savedConnection()?.targetPeerId));
+  const architectureLink = React.useRef<ReturnType<typeof parseArchitectureLink> | undefined>(undefined);
+  if (architectureLink.current === undefined) {
+    architectureLink.current = parseArchitectureLink(window.location.search) ?? consumeArchitectureLink(savedConnection()?.targetPeerId);
+  }
   const [architectureLinkError, setArchitectureLinkError] = React.useState('');
   useAppFeedback(architectureLinkError ? { message: architectureLinkError } : null);
   React.useEffect(() => {
@@ -2126,6 +2215,16 @@ function App() {
         writeCache(RUNNING_SESSION_BUTTON_ENABLED_CACHE_KEY, s.runningSessionButtonEnabled);
         setAttentionButtonEnabled(s.attentionButtonEnabled);
         writeCache(ATTENTION_BUTTON_ENABLED_CACHE_KEY, s.attentionButtonEnabled);
+        if (!workspacesEnabledTouchedRef.current) {
+          const nextWorkspaces = s.workspacesEnabled === true;
+          setWorkspacesEnabled(nextWorkspaces);
+          writeCache(WORKSPACES_ENABLED_CACHE_KEY, nextWorkspaces);
+        }
+        if (!todosEnabledTouchedRef.current) {
+          const nextTodos = s.todosEnabled === true;
+          setTodosEnabled(nextTodos);
+          writeCache(TODOS_ENABLED_CACHE_KEY, nextTodos);
+        }
         writeCache(SETTINGS_CACHE_KEY, {
           preventSleep: s.preventSleep,
           networkAvailable: s.networkAvailable,
@@ -2962,12 +3061,18 @@ function App() {
 
     let cancelled = false;
     let pollingDisabled = false;
+    let statusChecked = false;
+    let tmuxAvailable = false;
     const fetchSessions = async () => {
-      if (pollingDisabled) return;
+      if (pollingDisabled || document.visibilityState === 'hidden') return;
       try {
-        const status = await getTmuxStatus();
-        if (!cancelled) setTmuxStatus(status);
-        if (!status.available) {
+        if (!statusChecked) {
+          const status = await getTmuxStatus();
+          statusChecked = true;
+          tmuxAvailable = status.available;
+          if (!cancelled) setTmuxStatus(status);
+        }
+        if (!tmuxAvailable) {
           if (!cancelled) setTmuxSessions([]);
           return;
         }
@@ -3463,7 +3568,7 @@ function App() {
                 </span>
               )}
               {activeSessionId && <SessionModeSwitch sessionId={activeSessionId} share={false} />}
-              {!showPinnedLeft && <TodoNavigationButton placement="toolbar" onOpen={() => useCollaborationNavigation.getState().openTodos()} />}
+              {!showPinnedLeft && todosEnabled && <TodoNavigationButton placement="toolbar" onOpen={() => useCollaborationNavigation.getState().openTodos()} />}
               {!showPinnedRight && <SidebarVisibilityButton side="right" expanded={sidebarRightOpen} onClick={handleToggleRightSidebar}
                 className="h-8 w-8" />}
             </div>
@@ -3824,6 +3929,36 @@ function App() {
                     </span>
                     <Switch checked={attentionButtonEnabled} size="sm" />
                   </button>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={workspacesEnabled}
+                    aria-label={t('sidebar.workspacesFeature')}
+                    onClick={() => void handleWorkspacesEnabledChange(!workspacesEnabled)}
+                    className="flex min-h-11 w-full items-center gap-2 rounded-xl bg-surface-2 px-3 py-1.5 text-left text-[12px] transition hover:bg-surface-elevated"
+                  >
+                    <RiWorkflowLine size={14} className={workspacesEnabled ? 'shrink-0 text-primary' : 'shrink-0 text-muted-foreground'} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block font-medium text-foreground">{t('sidebar.workspacesFeature')}</span>
+                      <span className="mt-0.5 block text-[10px] leading-tight text-muted-foreground">{t('sidebar.workspacesFeatureHint')}</span>
+                    </span>
+                    <Switch checked={workspacesEnabled} size="sm" />
+                  </button>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={todosEnabled}
+                    aria-label={t('sidebar.todosFeature')}
+                    onClick={() => void handleTodosEnabledChange(!todosEnabled)}
+                    className="flex min-h-11 w-full items-center gap-2 rounded-xl bg-surface-2 px-3 py-1.5 text-left text-[12px] transition hover:bg-surface-elevated"
+                  >
+                    <RiListTodoLine size={14} className={todosEnabled ? 'shrink-0 text-primary' : 'shrink-0 text-muted-foreground'} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block font-medium text-foreground">{t('sidebar.todosFeature')}</span>
+                      <span className="mt-0.5 block text-[10px] leading-tight text-muted-foreground">{t('sidebar.todosFeatureHint')}</span>
+                    </span>
+                    <Switch checked={todosEnabled} size="sm" />
+                  </button>
                   {/* Notifications */}
                   <button
                     type="button"
@@ -3899,6 +4034,7 @@ function App() {
 
               <section aria-labelledby="settings-service-title" className="space-y-2">
                 <h3 id="settings-service-title" className="px-1 text-[12px] font-semibold text-muted-foreground">{t('settings.serviceSection')}</h3>
+                <React.Suspense fallback={null}>
                 <VeymuxUpdateSettings
                   state={veymuxUpdateState}
                   pending={updateActionPending}
@@ -3953,6 +4089,7 @@ function App() {
                   />
 
                 </div>
+                </React.Suspense>
 
                 {/* Tmux server (only when available or has sessions) */}
                 {(tmuxStatus.available || tmuxSessions.length > 0) && (
@@ -4276,7 +4413,7 @@ function App() {
                 )}
               </div>
               <div className="flex min-h-0 flex-col overflow-y-auto overscroll-contain py-1">
-                <SessionViewActions sessionId={menuSession.id} compact={isDesktopTabMenu} onDone={closeTabMenu} onInsertTodoPrompt={() => void insertTodoGuidance(menuSession.id)} />
+                <SessionViewActions sessionId={menuSession.id} compact={isDesktopTabMenu} onDone={closeTabMenu} onInsertTodoPrompt={todosEnabled ? () => void insertTodoGuidance(menuSession.id) : undefined} />
                 <button
                   type="button"
                   onClick={() => {
@@ -4687,7 +4824,9 @@ function App() {
               <button autoFocus type="button" aria-label={t('common.close')} onClick={() => setIsLocalAccessOpen(false)} className="rounded-full bg-surface-2 p-2 text-muted-foreground"><RiCloseLine size={18} /></button>
             </div>
             <div className="overflow-y-auto overscroll-contain p-4">
-              <MobileSetupGuide state={localAccess} onCopy={(url) => void handleCopyText(url, 'setup')} copied={localAccessCopied === 'setup'} />
+              <React.Suspense fallback={null}>
+                <MobileSetupGuide state={localAccess} onCopy={(url) => void handleCopyText(url, 'setup')} copied={localAccessCopied === 'setup'} />
+              </React.Suspense>
                 <div className="mt-3 flex items-center overflow-hidden rounded-lg bg-surface ring-1 ring-border/10 focus-within:ring-primary/40">
                   <input
                     value={localAccessNameInput}
@@ -4936,7 +5075,7 @@ function App() {
         </>
       )}
 
-      {isToolbarPresetsOpen && <ToolbarSettingsDialog
+      {isToolbarPresetsOpen && <React.Suspense fallback={null}><ToolbarSettingsDialog
         presets={toolbarPresets}
         selectedPresetId={selectedToolbarPresetId}
         onSelectPreset={setSelectedToolbarPresetId}
@@ -4954,7 +5093,7 @@ function App() {
           setIsToolbarPresetsOpen(false);
         } : undefined}
         onClose={() => setIsToolbarPresetsOpen(false)}
-      />}
+      /></React.Suspense>}
 
       {isAgentRulesOpen && (
         <>
@@ -4984,7 +5123,9 @@ function App() {
               <p className="mb-4 text-[11px] text-muted-foreground">
                 {t('settings.agentHooksHint')}
               </p>
-              <AgentHooksSettings />
+              <React.Suspense fallback={null}>
+                <AgentHooksSettings />
+              </React.Suspense>
 
               <div className="mt-6 border-t border-border/15 pt-4">
                 <div className="ui-kicker">{t('settings.programLabelResolution')}</div>
@@ -5211,10 +5352,12 @@ function App() {
       )}
 
       {isQuotaOpen && (
-        <QuotaView
-          isOpen={isQuotaOpen}
-          onClose={() => setIsQuotaOpen(false)}
-        />
+        <React.Suspense fallback={null}>
+          <QuotaView
+            isOpen={isQuotaOpen}
+            onClose={() => setIsQuotaOpen(false)}
+          />
+        </React.Suspense>
       )}
 
       {/* Overlay sidebars (both desktop and mobile) — overlays prevent the
@@ -5258,6 +5401,8 @@ function App() {
         serverHealthState={serverHealthState}
         tmuxAvailable={tmuxStatus.available}
         defaultSessionMode={newSessionMode}
+        workspacesEnabled={workspacesEnabled}
+        todosEnabled={todosEnabled}
       />)}
       {!isDesktopViewport && <RightSidebar
         isOpen={sidebarRightOpen}
@@ -5309,7 +5454,7 @@ function App() {
       {/* Debug Info Panel */}
       {showDebug && (
         <>
-        {!isDesktopViewport && <ViewportDiagnostics onClose={() => setShowDebug(false)} />}
+        {!isDesktopViewport && <React.Suspense fallback={null}><ViewportDiagnostics onClose={() => setShowDebug(false)} /></React.Suspense>}
         <div className="fixed bottom-0 left-0 right-0 z-toast hidden max-h-48 overflow-y-auto border-t border-border/15 bg-surface p-3 animate-fade-in md:block">
           <div className="flex items-center justify-between mb-2">
             <h4 className="ui-kicker">Debug Info</h4>
@@ -5340,6 +5485,7 @@ function App() {
   // Keep desktop panels mounted when hidden so previews, drafts and scroll positions survive.
   if (isDesktopViewport) {
     return (
+      <OptionalFeaturesContext.Provider value={optionalFeatures}>
       <div className="w-screen h-full flex flex-row">
         <div ref={pinnedLeftPanelRef} data-desktop-sidebar="left" hidden={!showPinnedLeft}
           className="relative" style={{ display: showPinnedLeft ? undefined : 'none', width: sidebarLeftWidth, flexShrink: 0, height: '100%' }}>
@@ -5379,6 +5525,8 @@ function App() {
             serverHealthState={serverHealthState}
             tmuxAvailable={tmuxStatus.available}
             defaultSessionMode={newSessionMode}
+            workspacesEnabled={workspacesEnabled}
+            todosEnabled={todosEnabled}
             pinned={true}
           />
         <div
@@ -5431,15 +5579,16 @@ function App() {
         <AndroidMirrorDock sessionId={activeSessionId} />
         {initialSessionRestoreOverlay}
       </div>
+      </OptionalFeaturesContext.Provider>
     );
   }
 
   return (
-    <>
+    <OptionalFeaturesContext.Provider value={optionalFeatures}>
       {body}
       <AndroidMirrorDock sessionId={activeSessionId} />
       {initialSessionRestoreOverlay}
-    </>
+    </OptionalFeaturesContext.Provider>
   );
 }
 

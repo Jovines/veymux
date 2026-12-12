@@ -375,7 +375,7 @@ function AgentOperationsPanelView({ activeSessionId, initialCollaborationGroupId
         setAutomationsError(nextError instanceof Error ? nextError.message : '自动任务加载失败');
       }).finally(() => { automationRefresh.current = null; });
     }
-    if (!launcherRefresh.current) {
+    if (!launcherRefresh.current && (!options.silent || agents.length === 0)) {
       launcherRefresh.current = getAgentLaunchers().then((data) => {
         setAgents(data);
         setLauncherError(null);
@@ -385,7 +385,7 @@ function AgentOperationsPanelView({ activeSessionId, initialCollaborationGroupId
     }
     if (!collaborationRefresh.current) {
       setSessionsState((state) => state === 'error' ? 'loading' : state);
-      collaborationRefresh.current = listCollaborationGroups().then(acceptCollaboration).catch((nextError) => {
+      collaborationRefresh.current = listCollaborationGroups(options.silent ? { maxAgeMs: 7500 } : undefined).then(acceptCollaboration).catch((nextError) => {
         setSessionsState('error');
         setCollaborationError(`协作会话加载失败：${nextError instanceof Error ? nextError.message : '请重试'}`);
       }).finally(() => { collaborationRefresh.current = null; });

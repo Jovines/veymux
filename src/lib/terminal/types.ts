@@ -435,7 +435,7 @@ export interface TerminalSessionState {
   lastOutputAt: number | null;
   terminalOutputActive: boolean;
   updatedAt: number;
-  history?: string[];  // 从后端恢复的历史输出，仅 shell 模式使用
+  history?: string[];  // 从后端恢复的历史输出
 }
 
 // 前端设置配置

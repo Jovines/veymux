@@ -29,9 +29,9 @@ export function socketDuplex(socket: WireSocket): ByteDuplex {
         for await (const chunk of source) {
           for (let offset = 0; offset < chunk.length; offset += 64 * 1024) {
             const started = Date.now();
-            while (socket.bufferedAmount > 256 * 1024) {
+            while (socket.bufferedAmount > 512 * 1024) {
               if (socket.readyState !== 1 || Date.now() - started > 15000) throw new Error('Encrypted transport congested');
-              await new Promise(resolve => setTimeout(resolve, 10));
+              await new Promise(resolve => setTimeout(resolve, 2));
             }
             if (socket.readyState !== 1) throw socket.transportFailure || new Error('Encrypted transport closed');
             socket.send(chunk.subarray(offset, offset + 64 * 1024));

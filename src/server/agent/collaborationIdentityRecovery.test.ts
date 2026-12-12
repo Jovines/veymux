@@ -1,3 +1,4 @@
+import { spySqliteCommits } from '../../../tests/helpers/sqliteCommits.js';
 // @vitest-environment node
 import fs from 'node:fs';
 import os from 'node:os';
@@ -52,7 +53,7 @@ it('preserves route revision and last recovery across restart, protects runtime 
   store.bind(repaired); const restarted = new CollaborationRoutingStore(file);
   expect(restarted.get('logical')).toEqual(repaired);
   expect(restarted.hasOtherPaneOwner('other', current)).toBe(true); expect(restarted.hasOtherPaneOwner('logical', current)).toBe(false);
-  vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk failed'); });
+  spySqliteCommits().mockImplementationOnce(() => { throw new Error('disk failed'); });
   expect(() => restarted.bind({ ...repaired, routeRevision: 'revision-2' })).toThrow('disk failed');
   expect(restarted.get('logical')?.routeRevision).toBe('revision-1');
 });

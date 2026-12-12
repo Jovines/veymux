@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
+import { readStoredFixture } from '../../../tests/helpers/storedState';
 import { createFederationRuntime } from '../federation/runtime';
 import { RelayClient, RelayRouter } from '../federation/relay';
 import { RelaySocket } from '../../lib/federation/relaySocket';
@@ -70,7 +71,7 @@ describe('server recording encrypted API', () => {
     vi.spyOn(androidRecordings, 'discard').mockResolvedValue();
     await expect(startAndroidRecording('test-device')).rejects.toThrow();
     expect(start).not.toHaveBeenCalled();
-    const { pairingCode } = JSON.parse(readFileSync(join(directory, 'pairing.json'), 'utf8'));
+    const { pairingCode } = readStoredFixture(join(directory, 'pairing.json'));
     await client.request({ type: 'pair', code: pairingCode });
     expect((await startAndroidRecording('test-device')).id).toBe(job.id);
     expect((await listAndroidRecordings('test-device')).recordings).toHaveLength(1);

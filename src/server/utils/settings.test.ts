@@ -1,3 +1,4 @@
+import { writeStoredFixture, readStoredFixture } from '../../../tests/helpers/storedState.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -167,6 +168,27 @@ describe('settings persistence', () => {
     expect(loadSettingsFile(settingsFile).attentionButtonEnabled).toBe(false);
   });
 
+  it('defaults workspaces and todos to disabled and persists independent choices', () => {
+    const settingsFile = tempSettingsPath();
+
+    const defaults = loadSettingsFile(settingsFile);
+    expect(defaults.workspacesEnabled).toBe(false);
+    expect(defaults.todosEnabled).toBe(false);
+
+    defaults.workspacesEnabled = true;
+    saveSettingsFile(defaults, settingsFile);
+    const afterWorkspaces = loadSettingsFile(settingsFile);
+    expect(afterWorkspaces.workspacesEnabled).toBe(true);
+    expect(afterWorkspaces.todosEnabled).toBe(false);
+
+    afterWorkspaces.workspacesEnabled = false;
+    afterWorkspaces.todosEnabled = true;
+    saveSettingsFile(afterWorkspaces, settingsFile);
+    const afterTodos = loadSettingsFile(settingsFile);
+    expect(afterTodos.workspacesEnabled).toBe(false);
+    expect(afterTodos.todosEnabled).toBe(true);
+  });
+
   it('persists per-directory explorer sort preferences', () => {
     const settingsFile = tempSettingsPath();
     const settings = loadSettingsFile(settingsFile);
@@ -192,9 +214,9 @@ describe('settings persistence', () => {
 
   it('drops an unusable repository root when reading the file back', () => {
     const settingsFile = tempSettingsPath();
-    fs.writeFileSync(settingsFile, JSON.stringify({
+    writeStoredFixture(settingsFile,{
       activeGitRepos: { '/workspace/app': 'nested', '/workspace/other': '/workspace/other/nested' },
-    }));
+    });
 
     expect(loadSettingsFile(settingsFile).activeGitRepos).toEqual({ '/workspace/other': '/workspace/other/nested' });
   });
@@ -233,29 +255,29 @@ describe('settings persistence', () => {
 
   it('preserves fields introduced by newer binaries', () => {
     const settingsFile = tempSettingsPath();
-    fs.writeFileSync(settingsFile, JSON.stringify({
+    writeStoredFixture(settingsFile,{
       version: 1,
       autoRenameAgents: ['codex'],
       futureSetting: { enabled: true },
-    }));
+    });
 
     const loaded = loadSettingsFile(settingsFile);
 
     expect(loaded.autoRenameAgents).toEqual(['codex']);
     expect(loaded.futureSetting).toEqual({ enabled: true });
-    expect(JSON.parse(fs.readFileSync(settingsFile, 'utf-8')).futureSetting).toEqual({ enabled: true });
+    expect(readStoredFixture(settingsFile).futureSetting).toEqual({ enabled: true });
   });
 
   it('atomically replaces settings and keeps the previous valid document as backup', () => {
     const settingsFile = tempSettingsPath();
-    fs.writeFileSync(settingsFile, JSON.stringify({ version: 1, autoRenameAgents: ['codex'] }));
+    writeStoredFixture(settingsFile,{ version: 1, autoRenameAgents: ['codex'] });
     const next = loadSettingsFile(settingsFile);
     next.preventSleep = true;
 
     saveSettingsFile(next, settingsFile);
 
-    expect(JSON.parse(fs.readFileSync(settingsFile, 'utf-8')).preventSleep).toBe(true);
-    expect(JSON.parse(fs.readFileSync(`${settingsFile}.bak`, 'utf-8')).preventSleep).toBe(false);
+    expect(readStoredFixture(settingsFile).preventSleep).toBe(true);
+    expect(readStoredFixture(`${settingsFile}.bak`).preventSleep).toBe(false);
     expect(fs.readdirSync(path.dirname(settingsFile)).some((name) => name.endsWith('.tmp'))).toBe(false);
   });
 
@@ -263,13 +285,13 @@ describe('settings persistence', () => {
     const settingsFile = tempSettingsPath();
     const backupFile = `${settingsFile}.bak`;
     fs.writeFileSync(settingsFile, '{"autoRenameAgents":');
-    fs.writeFileSync(backupFile, JSON.stringify({ version: 1, autoRenameAgents: ['codex'] }));
+    writeStoredFixture(backupFile,{ version: 1, autoRenameAgents: ['codex'] });
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
     const recovered = await loadSettingsFileAsync(settingsFile, backupFile);
 
     expect(recovered.autoRenameAgents).toEqual(['codex']);
-    expect(JSON.parse(fs.readFileSync(settingsFile, 'utf-8')).autoRenameAgents).toEqual(['codex']);
+    expect(readStoredFixture(settingsFile).autoRenameAgents).toEqual(['codex']);
   });
 
   it('never overwrites malformed settings when no valid backup exists', () => {
@@ -278,7 +300,7 @@ describe('settings persistence', () => {
     fs.writeFileSync(settingsFile, malformed);
 
     expect(() => loadSettingsFile(settingsFile)).toThrow(/Refusing to overwrite malformed settings/);
-    expect(fs.readFileSync(settingsFile, 'utf-8')).toBe(malformed);
+    expect(fs.readFileSync(settingsFile,'utf8')).toBe(malformed);
   });
 });
 
@@ -328,6 +350,6 @@ it('persists the new-session shortcut choice and asks again for unknown legacy v
     saveSettingsFile(settings, file);
     expect(loadSettingsFile(file).newSessionShortcutAction).toBe(action);
   }
-  fs.writeFileSync(file, JSON.stringify({ newSessionShortcutAction: 'unsupported' }));
+  writeStoredFixture(file,{ newSessionShortcutAction: 'unsupported' });
   expect(loadSettingsFile(file).newSessionShortcutAction).toBeNull();
 });

@@ -9,6 +9,26 @@ import { useCollaborationPanelDock } from '../stores/useCollaborationPanelDock';
 const api = vi.hoisted(() => ({ getSettings: vi.fn().mockResolvedValue({}), updateSettings: vi.fn().mockResolvedValue({}) }));
 vi.mock('../terminal/api', () => api);
 afterEach(() => { cleanup(); useCollaborationPanelDock.setState({ docks: {}, hosts: {}, activePaneId: null }); vi.clearAllMocks(); });
+it('keeps a single page in normal flow and preserves its editor when adding and removing a dock', async () => {
+  const view = render(<FreeSplitLayout layoutId="single-flow" panes={[{ id: 'single', content: <textarea aria-label="page draft" defaultValue="Keep this draft" /> }]} />);
+  const editor = screen.getByRole('textbox');
+  const pane = view.container.querySelector<HTMLElement>('[data-layout-pane="single"]')!;
+  expect(pane.classList.contains('absolute')).toBe(false);
+  expect(pane.style.left).toBe(''); expect(pane.style.height).toBe('');
+  expect(pane.style.visibility).toBe('');
+  await act(async () => {});
+  act(() => editor.focus());
+  act(() => useCollaborationPanelDock.getState().setDock('single-panel', { sessionId: 'single', side: 'right' }));
+  await waitFor(() => expect(pane.classList.contains('absolute')).toBe(true));
+  expect(pane.style.width).toBe('50%');
+  expect(screen.getByRole('textbox')).toBe(editor);
+  act(() => useCollaborationPanelDock.getState().setDock('single-panel', null));
+  await waitFor(() => expect(pane.classList.contains('absolute')).toBe(false));
+  expect(pane.style.left).toBe(''); expect(pane.style.width).toBe('');
+  expect(screen.getByRole('textbox')).toBe(editor);
+  expect((editor as HTMLTextAreaElement).value).toBe('Keep this draft');
+  expect(document.activeElement).toBe(editor);
+});
 it('renders four independent controls and resizes without remounting terminal contents', async () => {
   const mounts = vi.fn(), unmounts = vi.fn();
   function Terminal({ id }: { id: string }) { useEffect(() => { mounts(id); return () => { unmounts(id); }; }, [id]); return <button data-split-pane-title={id}>{id}</button>; }

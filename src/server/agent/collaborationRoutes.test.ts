@@ -1,3 +1,4 @@
+import { storedFixtureText } from '../../../tests/helpers/storedState.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,11 +30,11 @@ describe('collaboration API with arbitrary pull consumers', () => {
   it('provides same-group read-only route diagnostics without changing messages or exposing outsiders', async () => {
     const group = store.list()[0];
     const message = store.send({ groupId: group.id, fromSessionId: 'a', toSessionIds: ['b'], kind: 'message', content: 'Original' })[0];
-    const before = fs.readFileSync(path.join(directory, 'messages.json'), 'utf8');
+    const before = storedFixtureText(path.join(directory, 'messages.json'));
     expect(await (await fetch(`${url}/route/b?session=a`)).json()).toMatchObject({ ok: true, route: { session_id: 'b', worker: { started: true }, identity: { recovery: 'confirmation-required' } } });
     expect((await fetch(`${url}/route/b?session=outsider`)).status).toBe(403);
     expect((await fetch(`${url}/route/not-a-member?session=a`)).status).toBe(403);
-    expect(fs.readFileSync(path.join(directory, 'messages.json'), 'utf8')).toBe(before);
+    expect(storedFixtureText(path.join(directory, 'messages.json'))).toBe(before);
     expect(store.receipt(message.id)).toMatchObject({ status: 'pending', attempt_count: 0, reply_ids: [] });
   });
   it('persists Agent replies to an integration without terminal delivery, including idempotent retries and exact original correlation', async () => {

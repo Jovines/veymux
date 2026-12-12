@@ -1,3 +1,5 @@
+import { spySqliteCommits } from '../../../tests/helpers/sqliteCommits.js';
+import { readStoredFixture, writeStoredFixture } from '../../../tests/helpers/storedState.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,9 +18,9 @@ function fixture() {
   const reply = store.storeIntegrationReply(request.id, 'agent', '历史回复', { idempotencyKey: 'old-reply' });
   const unread = (target: CollaborationStore) => { const index = sessionChatIndex(target, 'agent'); return index.messageIds.filter(id => !index.viewedMessageIds?.includes(id)); };
   const legacy = (transform: (document: any) => void = () => {}) => {
-    const document = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const document = readStoredFixture(file);
     delete document.sessionChatAttentionBaseline; transform(document);
-    fs.writeFileSync(file, JSON.stringify(document));
+    writeStoredFixture(file,document);
   };
   return { store, file, group, request, reply, unread, legacy };
 }
@@ -32,7 +34,7 @@ it.each([false, true])('adopts pre-upgrade replies as history without inventing 
   expect(sessionChatHistory(upgraded, 'agent').messages.map(message => message.id)).toEqual([f.request.id, f.reply.id]);
   expect(upgraded.getMessage(f.reply.id)).toEqual(f.reply);
   // Initialization is durable even when no user sends or acknowledges anything.
-  expect(JSON.parse(fs.readFileSync(f.file, 'utf8')).sessionChatAttentionBaseline).toEqual([f.reply.id]);
+  expect(readStoredFixture(f.file).sessionChatAttentionBaseline).toEqual([f.reply.id]);
   expect(f.unread(new CollaborationStore(f.file))).toEqual([]);
 });
 
@@ -86,7 +88,7 @@ it('retains attention for an unfinished stream and recognizes legacy conversatio
 
 it('refuses to serve a migration whose baseline could not be saved', () => {
   const f = fixture(); f.legacy();
-  vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk unavailable'); });
+  spySqliteCommits().mockImplementationOnce(() => { throw new Error('disk unavailable'); });
   expect(() => new CollaborationStore(f.file)).toThrow('disk unavailable');
-  expect(JSON.parse(fs.readFileSync(f.file, 'utf8')).sessionChatAttentionBaseline).toBeUndefined();
+  expect(readStoredFixture(f.file).sessionChatAttentionBaseline).toBeUndefined();
 });

@@ -1,7 +1,6 @@
+import { readSqliteValue, writeSqliteValue, getSqliteValueToken } from '../utils/sqliteValue.js';
 import { validShareResources, resourceSubset, type ShareResources } from '../shared/shareResources.js';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, openSync, writeFileSync, fsyncSync, closeSync, renameSync, unlinkSync } from 'node:fs';
-import { dirname } from 'node:path';
 import { validSessionAppearances, restrictSessionAppearances, type SessionAppearances } from '../shared/sessionAppearance.js';
 
 export type AuthorizationScope = { kind: 'service' } | { kind: 'sessions'; sessionIds: string[] };
@@ -69,33 +68,45 @@ function isSubset(child: AuthorizationGrant, parent: AuthorizationGrant): boolea
   }
   return true;
 }
-function active(g: AuthorizationGrant, grants: AuthorizationGrant[], now: number, seen = new Set<string>(), passwordCredential?: string | null, invitationActive?: (id: string) => boolean): boolean {
+function active(g: AuthorizationGrant, grantsById: Map<string, AuthorizationGrant>, now: number, seen = new Set<string>(), passwordCredential?: string | null, invitationActive?: (id: string) => boolean): boolean {
   if (seen.has(g.id) || g.createdAt > now || g.revokedAt !== undefined || (g.expiresAt !== undefined && g.expiresAt <= now)) return false;
   if (g.passwordCredential && g.passwordCredential !== passwordCredential) return false;
   if (g.invitationId && invitationActive?.(g.invitationId) !== true) return false;
   seen.add(g.id);
   if (!g.parentGrantId) return true;
-  const parent = grants.find(p => p.id === g.parentGrantId);
-  return !!parent && isSubset(g, parent) && active(parent, grants, now, seen, passwordCredential, invitationActive);
+  const parent = grantsById.get(g.parentGrantId);
+  return !!parent && isSubset(g, parent) && active(parent, grantsById, now, seen, passwordCredential, invitationActive);
 }
 
 /** Target-service authority. Root mutations must only be exposed to authenticated administrators.
- * Every operation reloads disk; synchronous atomic writes support one owning server process.
+ * Every operation reloads disk when changed; synchronous atomic writes support one owning server process.
  * Do not share this file between concurrently writing processes. */
 export class AuthorizationStore {
   private readonly now: () => number;
+  private cachedToken: string | null = null;
+  private cachedGrants: AuthorizationGrant[] = [];
+  private cachedGrantsById = new Map<string, AuthorizationGrant>();
+  private mutationSeq = 0;
+  get version(): number { return this.mutationSeq; }
   constructor(private readonly options: { filePath: string; serviceId: string; now?: () => number; passwordCredential?: () => string | null; invitationActive?: (id: string) => boolean }) {
     assert(id(options.serviceId), 'service identity'); this.now = options.now ?? Date.now;
-    this.read();
+    this.readCached();
   }
-  private read(): AuthorizationGrant[] {
-    let raw: string;
-    try { raw = readFileSync(this.options.filePath, 'utf8'); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
-    const data: unknown = JSON.parse(raw);
+  private readCached(): { grants: AuthorizationGrant[]; byId: Map<string, AuthorizationGrant> } {
+    const token = getSqliteValueToken(this.options.filePath);
+    if (token === this.cachedToken) return { grants: this.cachedGrants, byId: this.cachedGrantsById };
+    const data: unknown = readSqliteValue(this.options.filePath);
+    const nextToken = getSqliteValueToken(this.options.filePath);
+    if (data === null) {
+      this.cachedGrants = [];
+      this.cachedGrantsById = new Map();
+      this.cachedToken = nextToken;
+      return { grants: this.cachedGrants, byId: this.cachedGrantsById };
+    }
     assert(object(data) && data.version === 1 && data.serviceId === this.options.serviceId && Array.isArray(data.grants), 'store header');
     keys(data, ['version', 'serviceId', 'grants']);
     const grants: AuthorizationGrant[] = [];
+    const byId = new Map<string, AuthorizationGrant>();
     for (const value of data.grants) {
       validateInput(value); const g = value as AuthorizationGrant;
       keys(g as unknown as Record<string, unknown>, ['id', 'serviceId', 'createdAt', 'parentGrantId', 'revokedAt', 'subjectId', 'scope', 'actions', 'expiresAt', 'canDelegate', 'conditions', 'passwordCredential', 'resources', 'sessionAppearance', 'invitationId']);
@@ -103,23 +114,23 @@ export class AuthorizationStore {
       assert(g.parentGrantId === undefined || id(g.parentGrantId), 'parent identity');
       assert(g.revokedAt === undefined || (Number.isSafeInteger(g.revokedAt) && g.revokedAt >= 0), 'revocation');
       assert(g.passwordCredential === undefined || /^[a-f0-9]{64}$/.test(g.passwordCredential), 'password credential');
-      assert(!grants.some(p => p.id === g.id), 'duplicate grant'); grants.push(g);
+      assert(!byId.has(g.id), 'duplicate grant');
+      byId.set(g.id, g);
+      grants.push(g);
     }
-    return grants;
+    this.cachedGrants = grants;
+    this.cachedGrantsById = byId;
+    this.cachedToken = nextToken;
+    return { grants, byId };
+  }
+  private read(): AuthorizationGrant[] {
+    return structuredClone(this.readCached().grants);
   }
   private save(grants: AuthorizationGrant[]) {
     assert(grants.length <= 10000, 'grant capacity');
-    mkdirSync(dirname(this.options.filePath), { recursive: true, mode: 0o700 });
-    const temp = `${this.options.filePath}.${randomUUID()}.tmp`;
-    let fd: number | undefined;
-    try {
-      fd = openSync(temp, 'wx', 0o600);
-      writeFileSync(fd, JSON.stringify({ version: 1, serviceId: this.options.serviceId, grants }, null, 2));
-      fsyncSync(fd); closeSync(fd); fd = undefined; renameSync(temp, this.options.filePath);
-    } finally {
-      if (fd !== undefined) closeSync(fd);
-      try { unlinkSync(temp); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    }
+    writeSqliteValue(this.options.filePath, { version:1, serviceId:this.options.serviceId, grants });
+    this.cachedToken = null;
+    this.mutationSeq++;
   }
   private create(input: GrantInput): AuthorizationGrant {
     validateInput(input);
@@ -141,8 +152,9 @@ export class AuthorizationStore {
     grants.push(grant); this.save(grants); return structuredClone(grant);
   }
   delegate(parentGrantId: string, authenticatedSubjectId: string, input: GrantInput): AuthorizationGrant {
-    const grants = this.read(); const parent = grants.find(g => g.id === parentGrantId);
-    assert(parent && parent.subjectId === authenticatedSubjectId && active(parent, grants, this.now(), new Set(), this.options.passwordCredential?.(), this.options.invitationActive), 'inactive or unowned parent');
+    const grants = this.read(); const byId = new Map(grants.map(g => [g.id, g])); const parent = byId.get(parentGrantId);
+    const passwordCredential = this.options.passwordCredential?.();
+    assert(parent && parent.subjectId === authenticatedSubjectId && active(parent, byId, this.now(), new Set(), passwordCredential, this.options.invitationActive), 'inactive or unowned parent');
     const child = { ...this.create(input), parentGrantId };
     assert(isSubset(child, parent), 'delegation exceeds parent'); grants.push(child); this.save(grants); return structuredClone(child);
   }
@@ -159,7 +171,12 @@ export class AuthorizationStore {
     if (count) this.save(grants);
     return count;
   }
-  listActive(): AuthorizationGrant[] { const grants = this.read(); return grants.filter(grant => active(grant, grants, this.now(), new Set(), this.options.passwordCredential?.(), this.options.invitationActive)); }
+  listActive(): AuthorizationGrant[] {
+    const { grants, byId } = this.readCached();
+    const now = this.now();
+    const passwordCredential = this.options.passwordCredential?.();
+    return grants.filter(grant => active(grant, byId, now, new Set(), passwordCredential, this.options.invitationActive));
+  }
   /** Narrow only this Session, preserving sibling Session grants and descendant checks. */
   revokeSession(sessionId: string, normalize: (id: string) => string = id => id): number {
     const grants = this.read(); let changed = 0;
@@ -173,10 +190,11 @@ export class AuthorizationStore {
   }
   listEffective(request: Omit<AuthorizationRequest, 'action' | 'sessionId'>): AuthorizationGrant[] {
     if (!request || !id(request.subjectId) || request.serviceId !== this.options.serviceId) return [];
-    let grants: AuthorizationGrant[];
-    try { grants = this.read(); } catch { return []; }
+    let cached: { grants: AuthorizationGrant[]; byId: Map<string, AuthorizationGrant> };
+    try { cached = this.readCached(); } catch { return []; }
     const now = this.now();
-    return grants.filter(g => g.subjectId === request.subjectId && active(g, grants, now, new Set(), this.options.passwordCredential?.(), this.options.invitationActive)
+    const passwordCredential = this.options.passwordCredential?.();
+    return cached.grants.filter(g => g.subjectId === request.subjectId && active(g, cached.byId, now, new Set(), passwordCredential, this.options.invitationActive)
       && (!g.conditions?.entryServiceIds || (!!request.entryServiceId && g.conditions.entryServiceIds.includes(request.entryServiceId)))
       && (!g.conditions?.relayIds || (!!request.relayId && g.conditions.relayIds.includes(request.relayId))));
   }
@@ -191,23 +209,27 @@ export class AuthorizationStore {
     if (request.sessionId !== undefined && !id(request.sessionId)) return deny;
     if (request.entryServiceId !== undefined && !id(request.entryServiceId)) return deny;
     if (request.relayId !== undefined && !id(request.relayId)) return deny;
-    let grants: AuthorizationGrant[];
-    try { grants = this.read(); } catch { return deny; }
+    let cached: { grants: AuthorizationGrant[]; byId: Map<string, AuthorizationGrant> };
+    try { cached = this.readCached(); } catch { return deny; }
     const now = this.now();
-    const grantIds = grants.filter(g => {
-      if (g.subjectId !== request.subjectId || !active(g, grants, now, new Set(), this.options.passwordCredential?.(), this.options.invitationActive)) return false;
+    const passwordCredential = this.options.passwordCredential?.();
+    const legacy = ['session.chat-view', 'session.terminal-view'].includes(request.action) ? 'session.view'
+      : ['session.chat-send', 'session.terminal-input'].includes(request.action) ? 'session.input'
+        : request.action === 'session.input' ? 'session.terminal-input' : undefined;
+    const isMetadata = request.action === 'session.metadata';
+    const isSessionAction = request.action.startsWith('session.');
+    const grantIds: string[] = [];
+    for (const g of cached.grants) {
+      if (g.subjectId !== request.subjectId || !active(g, cached.byId, now, new Set(), passwordCredential, this.options.invitationActive)) continue;
       // Existing view/input grants retain their full original behavior. New
       // grants can independently allow chat, terminal preview and chat sends.
-      const legacy = ['session.chat-view', 'session.terminal-view'].includes(request.action) ? 'session.view'
-        : ['session.chat-send', 'session.terminal-input'].includes(request.action) ? 'session.input'
-          : request.action === 'session.input' ? 'session.terminal-input' : undefined;
-      const metadata = request.action === 'session.metadata' && g.actions.some(a => ['session.view', 'session.chat-view', 'session.terminal-view'].includes(a));
-      if (!g.actions.includes('service:*') && !g.actions.includes(request.action) && !(legacy && g.actions.includes(legacy)) && !metadata) return false;
-      if (g.scope.kind === 'sessions' && (!request.action.startsWith('session.') || !request.sessionId || !g.scope.sessionIds.includes(request.sessionId))) return false;
-      if (g.conditions?.entryServiceIds && (!request.entryServiceId || !g.conditions.entryServiceIds.includes(request.entryServiceId))) return false;
-      if (g.conditions?.relayIds && (!request.relayId || !g.conditions.relayIds.includes(request.relayId))) return false;
-      return true;
-    }).map(g => g.id);
+      const metadata = isMetadata && g.actions.some(a => a === 'session.view' || a === 'session.chat-view' || a === 'session.terminal-view');
+      if (!g.actions.includes('service:*') && !g.actions.includes(request.action) && !(legacy && g.actions.includes(legacy)) && !metadata) continue;
+      if (g.scope.kind === 'sessions' && (!isSessionAction || !request.sessionId || !g.scope.sessionIds.includes(request.sessionId))) continue;
+      if (g.conditions?.entryServiceIds && (!request.entryServiceId || !g.conditions.entryServiceIds.includes(request.entryServiceId))) continue;
+      if (g.conditions?.relayIds && (!request.relayId || !g.conditions.relayIds.includes(request.relayId))) continue;
+      grantIds.push(g.id);
+    }
     return { allowed: grantIds.length > 0, grantIds };
   }
 }

@@ -69,7 +69,7 @@ it('finishes migration automatically when a crash follows the import commit but 
   const file = path.join(directory, 'old.json'); fs.writeFileSync(file, '{"rows":["original"]}');
   const rename = fs.renameSync;
   const fault = vi.spyOn(fs, 'renameSync').mockImplementation((from,to) => {
-    if (String(to).endsWith('.sqlite-migration.json')) throw new Error('crash before marker');
+    if (String(to).endsWith('.sqlite-migration')) throw new Error('crash before marker');
     rename(from,to);
   });
   expect(() => open(file)).toThrow('crash before marker'); fault.mockRestore();
@@ -102,14 +102,14 @@ it.each(['before-commit', 'before-marker'])('recovers a real process crash %s an
   const file = path.join(directory,'crash.json'), data = {version:2,messages:[{id:'historical',status:'pending',sequence:42}],consumers:{inbox:41}};
   fs.writeFileSync(file,JSON.stringify(data));
   const moduleUrl = new URL('./sqliteDocumentStore.ts',import.meta.url).href;
-  const script = `import fs from 'node:fs'; import {createRequire} from 'node:module';
+  const script = `import fs from 'node:fs';
     import {SqliteDocumentStore} from ${JSON.stringify(moduleUrl)};
-    const require=createRequire(import.meta.url), Database=require('better-sqlite3');
+    const {DatabaseSync: Database}=await import('node:sqlite');
     const phase=${JSON.stringify(phase)};
     const exec=Database.prototype.exec;
     Database.prototype.exec=function(sql){if(phase==='before-commit'&&sql==='COMMIT')process.kill(process.pid,'SIGKILL');return exec.call(this,sql)};
     const rename=fs.renameSync;
-    fs.renameSync=(from,to)=>{if(phase==='before-marker'&&String(to).endsWith('.sqlite-migration.json'))process.kill(process.pid,'SIGKILL');return rename(from,to)};
+    fs.renameSync=(from,to)=>{if(phase==='before-marker'&&String(to).endsWith('.sqlite-migration'))process.kill(process.pid,'SIGKILL');return rename(from,to)};
     new SqliteDocumentStore(${JSON.stringify(file)},'test','TEST_LIMIT',1000000,()=>new Error('full'));`;
   const child=spawnSync(process.execPath,['--import','tsx','--input-type=module','-e',script],{cwd:process.cwd(),encoding:'utf8',timeout:10000});
   expect(child.signal,child.stderr).toBe('SIGKILL');
@@ -118,7 +118,18 @@ it.each(['before-commit', 'before-marker'])('recovers a real process crash %s an
 });
 it('rejects newer storage schemas rather than modifying or replacing them', () => {
   const file=path.join(directory,'future.json'), store=open(file); store.write({rows:['keep']});
-  (store as unknown as {db:{exec(sql:string):void}}).db.exec('PRAGMA user_version=2');
+  (store as unknown as {db:{exec(sql:string):void}}).db.exec('PRAGMA user_version=3');
   expect(()=>open(file)).toThrow('Unsupported SQLite application or schema version');
   expect(store.read()).toEqual({rows:['keep']});
+});
+it('commits changed pages to WAL without rewriting the main database on every update', () => {
+  const store = open(); store.write({ rows: [{ id: 'a', content: 'x'.repeat(100000) }], transport: {} });
+  const sql = (store as unknown as { db: { exec(sql: string): void; isTransaction: boolean } }).db;
+  sql.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  const main = fs.readFileSync(store.file);
+  expect(store.patchObject('transport', { delivered: true })).toBe(true);
+  expect(sql.isTransaction).toBe(false);
+  expect(fs.readFileSync(store.file)).toEqual(main);
+  expect(fs.statSync(`${store.file}-wal`).size).toBeGreaterThan(0);
+  expect(open().read()).toEqual({ rows: [{ id: 'a', content: 'x'.repeat(100000) }], transport: { delivered: true } });
 });

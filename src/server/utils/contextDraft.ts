@@ -1,4 +1,4 @@
-import fs from 'fs';
+import { readSqliteValue, writeSqliteValue } from './sqliteValue.js';
 import os from 'os';
 import path from 'path';
 
@@ -24,8 +24,7 @@ function normalizeDraft(value: unknown): ContextDraftDoc {
 
 export function loadContextDraft(): ContextDraftDoc {
   try {
-    const raw = fs.readFileSync(DRAFT_FILE, 'utf-8');
-    return normalizeDraft(JSON.parse(raw));
+    return normalizeDraft(readSqliteValue(DRAFT_FILE));
   } catch { /* ignore missing/malformed draft */ }
   return { text: '', updatedAt: 0 };
 }
@@ -36,8 +35,7 @@ export function saveContextDraft(text: string): ContextDraftDoc {
     updatedAt: Date.now(),
   };
   try {
-    fs.mkdirSync(DRAFT_DIR, { recursive: true });
-    fs.writeFileSync(DRAFT_FILE, JSON.stringify(doc), 'utf-8');
+    writeSqliteValue(DRAFT_FILE, doc);
   } catch { /* best effort */ }
   return doc;
 }

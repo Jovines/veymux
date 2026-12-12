@@ -1,3 +1,4 @@
+import { writeStoredFixture } from '../../../tests/helpers/storedState.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +23,7 @@ it('injects and deduplicates through the actual CLI, local credential and HTTP r
   const server = app.listen(0, '127.0.0.1'); await new Promise<void>(resolve => server.on('listening', resolve));
   const preload = path.join(directory, 'preload.mjs');
   fs.writeFileSync(preload, "import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; os.homedir = () => process.env.VEYMUX_TODO_TEST_DIRECTORY; syncBuiltinESMExports();");
-  fs.writeFileSync(path.join(state, 'server.json'), JSON.stringify({ pid: process.pid, host: '127.0.0.1', scheme: 'http', port: (server.address() as { port: number }).port, localApiToken: 'todo-cli-fixture' }), { mode: 0o600 });
+  writeStoredFixture(path.join(state, 'server.json'),{ pid: process.pid, host: '127.0.0.1', scheme: 'http', port: (server.address() as { port: number }).port, localApiToken: 'todo-cli-fixture' });
   const run = (args = ['add', '--title', '项目巡检待办', '--source', '外部工具', '--external-id', 'stable', '--category', 'short', '--stdin'], content = '外部程序传入的背景与处理要求', backend?: string) => new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
     if (backend && ['add', 'update', 'complete', 'ignore', 'reopen'].includes(args[0])) args = [...args, '--run', store.snapshot().runs.find(run => run.sessionId === (backend === 'backend-a' ? 'session-a' : 'session-b'))!.id];
     const child = spawn(process.execPath, ['--import', preload, '--import', 'tsx', path.resolve('src/server/cli.ts'), 'todo', ...args], { env: { ...process.env, VEYMUX_TODO_TEST_DIRECTORY: directory, VEYMUX: backend ? "1" : undefined, VEYMUX_BACKEND_SESSION_ID: backend, TMUX: undefined, TMUX_PANE: undefined }, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -32,7 +33,7 @@ it('injects and deduplicates through the actual CLI, local credential and HTTP r
   });
   try {
     const first = await run(), second = await run();
-    expect(first.code).toBe(0); expect(first.stderr).toBe(''); expect(second.code).toBe(0);
+    expect(first.code).toBe(0); expect(first.stderr.replace(/\(node:\d+\) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(?:\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)\n)?/g,'')).toBe(''); expect(second.code).toBe(0);
     const a = JSON.parse(first.stdout), b = JSON.parse(second.stdout);
     expect(a.todo.id).toBe(b.todo.id); expect(store.snapshot().todos).toHaveLength(1);
     expect(store.snapshot().todos[0]).toMatchObject({ source: '外部工具', description: '外部程序传入的背景与处理要求' });

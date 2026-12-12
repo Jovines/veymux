@@ -1,8 +1,9 @@
+import { readStoredFixture, writeStoredFixture } from '../../../tests/helpers/storedState.js';
 import { startPasswordBootstrap, finishPasswordBootstrap, type PasswordBootstrapResponse } from './passwordBootstrap.js';
 import * as authProtection from '../utils/authProtection.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -11,6 +12,7 @@ import { SessionAccessStore } from './sessionAccess.js';
 import { randomUUID } from 'node:crypto';
 import { createIdentity, secureConnection, type Identity } from './secureProtocol.js';
 import { socketDuplex } from './socketDuplex.js';
+import { MAX_TRANSFER_WINDOW } from './transferWindow.js';
 import { PacketChannel, fromBase64, toBase64, type Packet } from './packets.js';
 import { collaborationTaskRoutes } from '../agent/collaborationTaskRoutes.js';
 import type { CollaborationStore } from '../agent/collaborationStore.js';
@@ -84,7 +86,7 @@ async function fixture(runtimeOptions: FederationRuntimeOptions = {}, allowOpenA
       }
     }
     async function pair() {
-      const { pairingCode } = JSON.parse(readFileSync(join(directory, 'pairing.json'), 'utf8'));
+      const { pairingCode } = readStoredFixture(join(directory, 'pairing.json'));
       channel.send({ type: 'pair', id: 'pair', code: pairingCode }); return take('pair');
     }
     async function http(id: string, method: string, path: string): Promise<Packet[]> {
@@ -755,10 +757,10 @@ describe('federation runtime over real encrypted WebSocket', () => {
     const f = await fixture(), owner = await f.connect(); await owner.pair();
     owner.channel.send({ type: 'invite-create', id: 'expiring', scope: { kind: 'sessions', sessionIds: ['one'] }, actions: ['session.view'] });
     const invitation = await owner.take('expiring');
-    const path = join(f.directory, 'invitations.json'), data = JSON.parse(readFileSync(path, 'utf8'));
+    const path = join(f.directory, 'invitations.json'), data = readStoredFixture(path);
     const item = data.invitations.find((entry: { hash: string }) => entry.hash === invitation.invitationId);
     item.createdAt = Date.now() - 600001; item.invitationExpiresAt = item.createdAt + 600000;
-    writeFileSync(path, JSON.stringify(data));
+    writeStoredFixture(path,data);
     const guest = await f.connect(); guest.channel.send({ type: 'pair', id: 'expired', code: invitation.code });
     expect(await guest.take('expired')).toMatchObject({ type: 'error', error: 'INVITATION_EXPIRED' });
     guest.channel.send({ type: 'permissions', id: 'permissions' });
@@ -839,7 +841,7 @@ describe('federation runtime over real encrypted WebSocket', () => {
     await owner.take('window', 'chunk');
     owner.channel.send({ type: 'cancel', id: 'window' });
     owner.channel.send({ type: 'permissions', id: 'after-cancel-window' });
-    expect(await owner.take('after-cancel-window')).toMatchObject({ httpWindow: 8, fullService: true });
+    expect(await owner.take('after-cancel-window')).toMatchObject({ httpWindow: MAX_TRANSFER_WINDOW, fullService: true });
   });
   it('accepts a negotiated upload window without waiting between chunks', async () => {
     const f = await fixture(), owner = await f.connect(); await owner.pair();

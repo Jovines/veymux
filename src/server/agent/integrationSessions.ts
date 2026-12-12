@@ -1,3 +1,4 @@
+import { readSqliteValue } from '../utils/sqliteValue.js';
 import fs from 'node:fs';
 import { cleanMemberName } from './collaborationRoutes.js';
 import type { SessionCloseTarget } from './sessionManagement.js';
@@ -131,7 +132,7 @@ export class IntegrationSessions {
     this.storage = new JsonStorageBudget(file, 'integration-sessions', 'VEYMUX_SESSION_STORAGE_MAX_BYTES', 64 * 1024 * 1024,
       () => new CollaborationError('SESSION_STORAGE_FULL', 'New recovery operations exceed capacity; existing outcomes and close/release remain recordable. Configure VEYMUX_SESSION_STORAGE_MAX_BYTES', 503), options);
     try {
-      const doc = JSON.parse(fs.readFileSync(file, 'utf8')) as Document;
+      const doc = readSqliteValue<Document>(file) ?? this.doc;
       if (doc.version !== 1 || !Array.isArray(doc.sessions) || !doc.requests) throw new Error('Invalid integration session store'); this.doc = doc;
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     for (const record of this.doc.sessions) { record.generation ??= 1; record.runtime_present ??= null; }
@@ -165,7 +166,7 @@ export class IntegrationSessions {
   }
   storageStatus() { return this.storage.status(); }
   private save(admission = false): void {
-    this.storage.write(JSON.stringify(this.doc), !admission);
+    this.storage.writeValue(this.doc, !admission);
     for (const listener of this.listeners) { try { listener(); } catch { /* Durable session state is reconciled on restart. */ } } }
   private saveRecord(record: IntegrationSession, admission = false): void {
     const before = this.doc.sessions;

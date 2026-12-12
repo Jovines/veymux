@@ -1,3 +1,5 @@
+import { spySqliteCommits } from '../../../tests/helpers/sqliteCommits.js';
+import { storedFixtureText, writeStoredFixture, storedFixturePath, readStoredFixture } from '../../../tests/helpers/storedState.js';
 // @vitest-environment node
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,7 +46,7 @@ function adapter() {
 it('authenticates a separate scoped identity, stores only credential hashes, and revokes existing grants', () => {
   const store = new IntegrationStore(path.join(dir, 'events.json'));
   const issued = store.provision(policy()), p = store.authenticate('bridge', issued.token);
-  expect(fs.readFileSync(path.join(dir, 'events.json'), 'utf8')).not.toContain(issued.token);
+  expect(storedFixtureText(path.join(dir, 'events.json'))).not.toContain(issued.token);
   expect(() => store.authorize(p, 'task.read', 'other-group')).toThrow();
   expect(() => store.authenticate('bridge', 'wrong')).toThrow();
   store.revoke('bridge'); expect(() => store.authorize(p, 'task.read')).toThrow();
@@ -69,8 +71,8 @@ it('rejects unsafe profiles, symlink escapes and readable credential files', () 
   expect(() => validatePolicy(bad)).toThrow(/--last/);
   fs.symlinkSync(tmpdir(), path.join(dir, 'outside'));
   expect(() => permittedCwd(policy().launchProfiles[0], path.join(dir, 'outside'))).toThrow();
-  const file = path.join(dir, 'credential'); fs.writeFileSync(file, JSON.stringify({ id: 'bridge', token: 'private', protocol: 1 }), { mode: 0o644 });
-  expect(() => readIntegrationCredential(file, 'bridge')).toThrow(/private/);
+  const file = path.join(dir, 'credential'); writeStoredFixture(file,{ id: 'bridge', token: 'private', protocol: 1 });
+  fs.chmodSync(file,0o644); expect(() => readIntegrationCredential(file, 'bridge')).toThrow(/private/);
   fs.chmodSync(file, 0o600); expect(readIntegrationCredential(file, 'bridge').token).toBe('private');
   fs.symlinkSync(file, path.join(dir, 'link')); expect(() => readIntegrationCredential(path.join(dir, 'link'), 'bridge')).toThrow();
 });
@@ -104,7 +106,7 @@ it('keeps startup failure durable and makes retries observe the failed intent wi
   const result = await sessions.create(p, input); expect(result).toMatchObject({ state: 'failed', error_code: 'COLLAB_AGENT_UNAVAILABLE' });
   const restarted = new IntegrationSessions(file, fake.api); resources.push(() => restarted.close());
   expect((await restarted.create(p, input)).session_id).toBe(result.session_id); expect(fake.api.create).toHaveBeenCalledTimes(1);
-  expect(fs.readFileSync(file, 'utf8')).not.toContain('secret wrapper output');
+  expect(storedFixtureText(file)).not.toContain('secret wrapper output');
 });
 it('persists private restore evidence across restart without leaking it in public sessions, and clears it on a new launch', async () => {
   const fake = adapter(), file = path.join(dir, 'diagnostic-sessions.json'), p = principal();
@@ -122,7 +124,7 @@ it('persists private restore evidence across restart without leaking it in publi
     candidates: [{ session_id: 'outside-td', pane_id: '%115', reason: 'NATIVE_SESSION_ID_MISSING' }] });
   expect(publicIntegrationSession(failed)).toHaveProperty('restore_diagnostics_available', true);
   expect(JSON.stringify(publicIntegrationSession(failed))).not.toContain('outside-td');
-  expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  expect(fs.statSync(storedFixturePath(file)).mode & 0o777).toBe(0o600);
   const probes = (fake.api.inspect as ReturnType<typeof vi.fn>).mock.calls.length;
   sessions.restoreDiagnostics(created.session_id);
   expect((fake.api.inspect as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(probes);
@@ -337,7 +339,7 @@ it('restricts cross-terminal restore diagnostics to the real administrator socke
   expect(await f.request('GET', '/admin/sessions/missing/restore-diagnostics', undefined, headers)).toMatchObject({ status: 404 });
   expect(await f.request('GET', '/capabilities')).toMatchObject({ body: { session_restore_diagnostics: true } });
   expect(JSON.stringify((await f.request('GET', `/sessions/${id}`)).body)).not.toContain('outside-td');
-  expect(fs.readFileSync(path.join(dir, 'integrations.json'), 'utf8')).not.toContain('outside-td');
+  expect(storedFixtureText(path.join(dir, 'integrations.json'))).not.toContain('outside-td');
 });
 it('pushes from durable task changes through an actual socket; read is not ACK, reconnect replays, revocation closes', async () => {
   const f = await runtimeFixture(), subscription = f.stream();
@@ -369,7 +371,7 @@ it('keeps a real socket subscription and durable ACK usable during capacity back
   const restarted = new IntegrationRuntime(f.options); await restarted.listen(); resources.push(() => restarted.close());
   expect(restarted.store.authenticate('bridge', f.issued.token).groupId).toBe(f.group.id);
   expect(restarted.store.page(p, 'inbox').events.every(event => event.sequence > 2)).toBe(true);
-  function manifestConsumers() { return JSON.parse(fs.readFileSync(path.join(dir, 'integrations.json'), 'utf8')).consumers; }
+  function manifestConsumers() { return readStoredFixture(path.join(dir, 'integrations.json')).consumers; }
 });
 it('exposes capacity/consumer diagnostics and fenced retirement only to the local administrator', async () => {
   const f = await runtimeFixture(), admin = { 'Content-Type': 'application/json', 'x-veymux-integration-protocol': '1', 'x-veymux-local-token': 'local-admin' };
@@ -377,7 +379,7 @@ it('exposes capacity/consumer diagnostics and fenced retirement only to the loca
   expect(await f.request('GET', '/admin/storage')).toMatchObject({ status: 401 });
   expect(await f.request('GET', '/admin/consumers')).toMatchObject({ status: 401 });
   expect(await f.request('POST', '/admin/consumers/retire', {})).toMatchObject({ status: 401 });
-  expect(await f.request('GET', '/admin/storage', undefined, admin)).toMatchObject({ status: 200, body: { format: 'segmented-v2', ack_available: true } });
+  expect(await f.request('GET', '/admin/storage', undefined, admin)).toMatchObject({ status: 200, body: { format: 'sqlite-v1', ack_available: true } });
   expect(await f.request('GET', '/admin/consumers', undefined, admin)).toMatchObject({ status: 200, body: { consumers: [expect.objectContaining({ consumer: 'probe', confirmed_sequence: 0, protects_events: true })] } });
   const body = { principal_id: 'bridge', consumer: 'probe', expected_sequence: 0, idempotency_key: 'retire-probe' };
   expect(await f.request('POST', '/admin/consumers/retire', { ...body, expected_sequence: 1 }, admin)).toMatchObject({ status: 409, body: { code: 'EVENT_CONSUMER_CHANGED' } });
@@ -424,7 +426,7 @@ it('denies scope violations, principal impersonation, user acceptance and unsent
   const created = await f.request('POST', '/tasks', { input: { title: 'Task', spec: 'Run', idempotencyKey: 'x', assigneeSessionId: 'worker' } });
   expect(created.status).toBe(200);
   for (const kind of ['accept', 'report', 'respond', 'approve-plan', 'close']) expect(await f.request('POST', `/tasks/${created.body.task.id}`, { input: { kind, idempotencyKey: kind } })).toMatchObject({ status: 403 });
-  const persisted = JSON.parse(fs.readFileSync(path.join(dir, 'integrations.json'), 'utf8'));
+  const persisted = readStoredFixture(path.join(dir, 'integrations.json'));
   expect(() => f.runtime.store.authenticate('bridge', persisted.principals[0].tokenHash)).toThrow();
   const p = f.runtime.store.authenticate('bridge', f.issued.token);
   const event = f.runtime.store.page(p, 'not-subscribed').events[0];
@@ -462,7 +464,7 @@ it('passes the exact native UUID, model flags and quoted paths through a real sh
   const record = { profile: { ...policy().launchProfiles[0], executable: wrapper, argv: ['-m', "model'variant", '-c', '$(touch INTEGRATION_INJECTION)', '-C', '{cwd}'] }, cwd: path.join(dir, "quote' space"), agent_native_session_id: 'native-uuid' } as IntegrationSession;
   fs.mkdirSync(record.cwd);
   execFileSync('/bin/sh', ['-c', integrationLaunchCommand(record, true)], { cwd: dir, env: { ...process.env, VEYMUX_TEST_ARGV: output } });
-  expect(JSON.parse(fs.readFileSync(output, 'utf8'))).toEqual(['resume', 'native-uuid', '-m', "model'variant", '-c', '$(touch INTEGRATION_INJECTION)', '-C', record.cwd]);
+  expect(readStoredFixture(output)).toEqual(['resume', 'native-uuid', '-m', "model'variant", '-c', '$(touch INTEGRATION_INJECTION)', '-C', record.cwd]);
   expect(fs.existsSync(path.join(dir, 'INTEGRATION_INJECTION'))).toBe(false);
   expect(() => permittedCwd(policy().launchProfiles[0], path.join(dir, '\ncommand'))).toThrow();
 });
@@ -597,7 +599,7 @@ it('refuses to provision startup conditions against an older running service bef
   await new Promise<void>(resolve => server.listen(socket, resolve)); resources.push(() => new Promise<void>(resolve => server.close(() => resolve())));
   const p = policy(); p.launchProfiles[0].startupInput = { allOf: ['READY'] };
   const policyFile = path.join(dir, 'policy.json'), credentialFile = path.join(dir, 'credential-new.json');
-  fs.writeFileSync(policyFile, JSON.stringify(p));
+  writeStoredFixture(policyFile,p);
   const output: string[] = [];
   expect(await runIntegrationAdmin(['create', '--file', policyFile, '--credential-file', credentialFile], port, 'admin', line => output.push(line))).toBe(1);
   expect(fs.existsSync(credentialFile)).toBe(false);
@@ -765,7 +767,7 @@ it.skipIf(process.platform === 'win32')('reproduces boot-time input loss in a re
     await delivery.run(created.session_id);
     expect(messages.receipt(message.id)).toMatchObject({ status: 'delivered', attempt_count: 1 });
     await new Promise(resolve => setTimeout(resolve, 50));
-    const bytes = fs.readFileSync(output, 'utf8');
+    const bytes = storedFixtureText(output);
     expect(bytes).toContain('FIRST-TASK-BODY'); expect(bytes).not.toContain('UNGATED-BOOT-INPUT');
     expect(write).toHaveBeenCalledTimes(1);
     expect((await sessions.get(p, created.session_id)).agent_native_session_id).toBeNull();
@@ -845,7 +847,7 @@ it('keeps principal CLI help offline and preflights old services before sending,
   expect(await runIntegrationCollab(parseCollaborationCommand(['--principal', 'bridge', 'send', '--help']), 59999, io)).toBe(0);
   expect(output.join('')).toContain('message.send'); expect(output.join('')).toContain('response-kind result');
   expect(output.join('')).toContain('integration_message_send/reply/history');
-  const file = path.join(dir, 'cli-credential.json'); fs.writeFileSync(file, JSON.stringify({ id: 'bridge', token: 'private-test-token', protocol: 1 }), { mode: 0o600 });
+  const file = path.join(dir, 'cli-credential.json'); writeStoredFixture(file,{ id: 'bridge', token: 'private-test-token', protocol: 1 });
   process.env.VEYMUX_INTEGRATION_CREDENTIAL_FILE = file;
   let supported = false; const requests: string[] = [];
   const server = http.createServer((req, res) => {
@@ -989,7 +991,7 @@ it('keeps the guard closed after a failed clear commit and cannot resurrect it f
   const sessions = new IntegrationSessions(file, fake.api); resources.push(() => sessions.close());
   const created = await sessions.create(p, { profile: 'agent', cwd: dir, idempotencyKey: 'initial' });
   const before = sessions.snapshot();
-  const fail = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('cannot commit'); });
+  const fail = spySqliteCommits().mockImplementationOnce(() => { throw new Error('cannot commit'); });
   await expect(sessions.clearStartupInput(created.session_id, 1)).rejects.toThrow('cannot commit'); fail.mockRestore();
   expect(sessions.snapshot()).toEqual(before);
   expect(await sessions.deliveryReadiness(created.session_id)).toMatchObject({ allowed: false });
@@ -1099,7 +1101,7 @@ it('documents cold retry and refuses incompatible services before making a retry
   const output: string[] = [], io = { write: (value: string) => { output.push(value); }, stdin: async () => '' };
   expect(await runIntegrationCollab(parseCollaborationCommand(['--principal', 'bridge', 'session', 'retry-cold', '--help']), 59999, io)).toBe(0);
   expect(output.join('')).toContain('不是恢复未知原生历史');
-  const credential = path.join(dir, 'retry-credential.json'); fs.writeFileSync(credential, JSON.stringify({ id: 'bridge', token: 'test-private-token', protocol: 1 }), { mode: 0o600 });
+  const credential = path.join(dir, 'retry-credential.json'); writeStoredFixture(credential,{ id: 'bridge', token: 'test-private-token', protocol: 1 });
   const original = process.env.VEYMUX_INTEGRATION_CREDENTIAL_FILE; process.env.VEYMUX_INTEGRATION_CREDENTIAL_FILE = credential;
   resources.push(() => { if (original === undefined) delete process.env.VEYMUX_INTEGRATION_CREDENTIAL_FILE; else process.env.VEYMUX_INTEGRATION_CREDENTIAL_FILE = original; });
   let supported = false; const calls: string[] = [];
@@ -1201,7 +1203,7 @@ it('scoped management grants require no empty terminal; close retains messages a
 it('rename/close CLI validates required flags and fails closed against old capabilities', async () => {
   for (const args of [['rename', 'id', '--generation', '1'], ['close', 'id'], ['close', 'id', '--generation', '1', '--name', 'bad'], ['rename', 'id', '--generation', '0', '--name', 'bad']]) expect(() => parseCollaborationCommand(['--principal', 'bridge', 'session', ...args, '--idempotency-key', 'key'])).toThrow();
   const credentialFile = path.join(dir, 'credential');
-  fs.writeFileSync(credentialFile, JSON.stringify({ id: 'bridge', protocol: 1, token: 'private-token' }), { mode: 0o600 });
+  writeStoredFixture(credentialFile,{ id: 'bridge', protocol: 1, token: 'private-token' });
   const original = process.env.VEYMUX_INTEGRATION_CREDENTIAL_FILE; process.env.VEYMUX_INTEGRATION_CREDENTIAL_FILE = credentialFile;
   resources.push(() => { if (original === undefined) delete process.env.VEYMUX_INTEGRATION_CREDENTIAL_FILE; else process.env.VEYMUX_INTEGRATION_CREDENTIAL_FILE = original; });
   const calls: string[] = []; let supported = false;

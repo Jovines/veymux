@@ -1,6 +1,6 @@
 let pushTargetPeerId: string | undefined;
 export function setPushTargetPeerId(value: string): void { pushTargetPeerId = value; }
-import fs from 'node:fs';
+import { readSqliteValue, writeSqliteValue } from '../utils/sqliteValue.js';
 import os from 'node:os';
 import path from 'node:path';
 import webpush, { type PushSubscription } from 'web-push';
@@ -40,16 +40,13 @@ const storePath = path.join(storeDirectory, 'push-notifications.json');
 let store: PushStore | null = null;
 
 function persistStore(next: PushStore): void {
-  fs.mkdirSync(storeDirectory, { recursive: true, mode: 0o700 });
-  const temporaryPath = `${storePath}.${process.pid}.tmp`;
-  fs.writeFileSync(temporaryPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(temporaryPath, storePath);
+  writeSqliteValue(storePath, next);
 }
 
 function readStore(): PushStore {
   if (store) return store;
   try {
-    const parsed = JSON.parse(fs.readFileSync(storePath, 'utf8')) as Partial<PushStore>;
+    const parsed = readSqliteValue<Partial<PushStore>>(storePath) ?? {};
     if (
       parsed.version === 1
       && typeof parsed.vapid?.publicKey === 'string'

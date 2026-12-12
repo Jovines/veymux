@@ -1,3 +1,5 @@
+import { spySqliteCommits } from '../../../tests/helpers/sqliteCommits.js';
+import { storedFixtureText, readStoredFixture, writeStoredFixture } from '../../../tests/helpers/storedState.js';
 // @vitest-environment node
 import fs from 'node:fs';
 import path from 'node:path';
@@ -38,7 +40,7 @@ it('persists bounded launch stages without error text; admin reads cause no prob
   expect(f.sessions.launchDiagnostics(f.created.session_id).launch_diagnostics).toMatchObject({ phase: 'paste_attempted', paste: 'attempted', submit: 'not_attempted', reason_code: 'EIO' });
   expect(f.api.inspect).toHaveBeenCalledTimes(before);
   expect(JSON.stringify(publicIntegrationSession(f.created))).not.toContain('paste_attempted');
-  expect(fs.readFileSync(f.file, 'utf8')).not.toContain('secret argv output');
+  expect(storedFixtureText(f.file)).not.toContain('secret argv output');
   const retried = await f.sessions.retryCold(f.p, f.created.session_id, 1, 'retry');
   const ready = await f.sessions.get(f.p, f.created.session_id);
   expect(ready).toMatchObject({ session_id: f.created.session_id, generation: 2, state: 'ready', agent_native_session_id: 'new-native', cold_retry_pending: false });
@@ -79,7 +81,7 @@ it('coalesces one key, excludes other lifecycle keys and prevents message admiss
   const entered = new Promise<void>(resolve => { enter = resolve; });
   const gate = new Promise<void>(resolve => { finish = resolve; });
   f.api.retryCold = vi.fn(async (_r, _prepared, progress) => {
-    const persisted = JSON.parse(fs.readFileSync(f.file, 'utf8')).sessions[0];
+    const persisted = readStoredFixture(f.file).sessions[0];
     expect(persisted).toMatchObject({ generation: 2, cold_retry_pending: true, launch_submitted: true });
     enter(); await gate; progress('paste_attempted'); progress('paste_written');
   });
@@ -97,8 +99,8 @@ it('keeps attempted message admission latched across stale prepared callbacks an
 });
 it.each(['shell', 'absent', 'ready'] as const)('reconciles interrupted retry by actual %s evidence without automatic launch', async state => {
   const f = await fixture(); f.sessions.close();
-  const doc = JSON.parse(fs.readFileSync(f.file, 'utf8')); doc.sessions[0].cold_retry_pending = true; doc.sessions[0].generation = 2; doc.sessions[0].state = 'starting';
-  fs.writeFileSync(f.file, JSON.stringify(doc));
+  const doc = readStoredFixture(f.file); doc.sessions[0].cold_retry_pending = true; doc.sessions[0].generation = 2; doc.sessions[0].state = 'starting';
+  writeStoredFixture(f.file,doc);
   if (state === 'absent') f.set({ exists: false });
   if (state === 'ready') f.set({ running: true, shell: false, agentSlug: 'fixture', nativeId: 'actual-native' });
   const restarted = new IntegrationSessions(f.file, f.api); sessionsToClose.push(restarted);
@@ -121,30 +123,28 @@ it('masks unclassified errors rather than saving private output', async () => {
   const f = await fixture(); f.api.retryCold = vi.fn(async () => { throw new Error('PRIVATE argv credential and stdout'); });
   const failed = await f.sessions.retryCold(f.p, f.created.session_id, 1, 'retry');
   expect(f.sessions.launchDiagnostics(failed.session_id).launch_diagnostics).toMatchObject({ error_code: 'SESSION_LAUNCH_FAILED', reason_code: 'UNCLASSIFIED_LAUNCH_ERROR' });
-  expect(fs.readFileSync(f.file, 'utf8')).not.toContain('PRIVATE');
+  expect(storedFixtureText(f.file)).not.toContain('PRIVATE');
 });
 it('does not treat a pruned recipient history or an unreadable journal as no messages', () => {
   const file = path.join(dir, 'messages.json');
-  fs.writeFileSync(file, JSON.stringify({ version: 2, groups: [], messages: [], prunedThrough: { old: 12 } }));
+  writeStoredFixture(file,{ version: 2, groups: [], messages: [], prunedThrough: { old: 12 } });
   const store = new CollaborationStore(file);
   expect(store.hasTerminalMessageHistory('old')).toBe(true); expect(store.hasTerminalMessageHistory('new')).toBeNull();
-  fs.writeFileSync(file, JSON.stringify({ version: 2, groups: [], messages: [], prunedThrough: { old: 12 }, prunedSenders: { sender: true }, terminalHistoryComplete: true }));
+  writeStoredFixture(file,{ version: 2, groups: [], messages: [], prunedThrough: { old: 12 }, prunedSenders: { sender: true }, terminalHistoryComplete: true });
   expect(new CollaborationStore(file).hasTerminalMessageHistory('sender')).toBe(true);
   expect(new CollaborationStore(file).hasTerminalMessageHistory('new')).toBe(false);
-  fs.writeFileSync(file, 'broken'); expect(new CollaborationStore(file).hasTerminalMessageHistory('new')).toBeNull();
-  fs.writeFileSync(file, JSON.stringify({ version: 1, groups: [], messages: [] })); expect(new CollaborationStore(file).hasTerminalMessageHistory('new')).toBeNull();
+  fs.writeFileSync(file, 'broken'); expect(() => new CollaborationStore(file)).toThrow();
+  const legacy=file+'.legacy';writeStoredFixture(legacy,{ version:1, groups:[], messages:[] }); expect(new CollaborationStore(legacy).hasTerminalMessageHistory('new')).toBeNull();
 });
 it('does not launch when the new generation intent cannot be committed', async () => {
   const f = await fixture();
-  const rename = fs.renameSync;
-  const failure = vi.spyOn(fs, 'renameSync').mockImplementation((source, destination) => {
-    if (destination === f.file && JSON.parse(fs.readFileSync(source, 'utf8')).sessions[0].generation === 2) throw new Error('commit failed');
-    return rename(source, destination);
+  const failure=spySqliteCommits().mockImplementation((_sql,db)=>{
+    if (db.prepare("SELECT number FROM state_nodes WHERE path='/sessions/0/generation'").get()?.number === 2) throw new Error('commit failed');
   });
   try { await expect(f.sessions.retryCold(f.p, f.created.session_id, 1, 'retry')).rejects.toThrow('commit failed'); }
   finally { failure.mockRestore(); }
   expect(f.api.retryCold).not.toHaveBeenCalled(); expect(f.sessions.snapshot()[0].generation).toBe(1);
-  expect(JSON.parse(fs.readFileSync(f.file, 'utf8')).sessions[0].generation).toBe(1);
+  expect(readStoredFixture(f.file).sessions[0].generation).toBe(1);
 });
 it('a stale launch prepared callback cannot clear the durable admission latch', async () => {
   const f = await fixture(); let enter!: () => void, finish!: () => void;
@@ -160,6 +160,6 @@ it('a stale launch prepared callback cannot clear the durable admission latch', 
 });
 it('does not silently repair an unknown history by saving another group', () => {
   const file = path.join(dir, 'unknown-messages.json'); fs.writeFileSync(file, 'broken');
-  const store = new CollaborationStore(file); store.save({ name: 'unrelated', sessionIds: ['other'] });
-  expect(new CollaborationStore(file).hasTerminalMessageHistory('new')).toBeNull();
+  expect(() => new CollaborationStore(file)).toThrow();
+  expect(fs.readFileSync(file,'utf8')).toBe('broken');
 });

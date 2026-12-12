@@ -1,4 +1,5 @@
-import { readFileSync, statSync } from 'node:fs';
+import { readSqliteValue } from '../utils/sqliteValue.js';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import WebSocket from 'ws';
@@ -57,8 +58,8 @@ export async function runFederationCli(args: string[]): Promise<number> {
         else throw new Error('Usage: veymux --federation-pairing [--url https://service:port] [--json]');
       }
       const file = resolve(homedir(), '.veymux/federation/pairing.json');
-      if (process.platform !== 'win32' && (statSync(file).mode & 0o077) !== 0) throw new Error('配对文件权限异常，请先 chmod 600 配对文件。');
-      const data = JSON.parse(readFileSync(file, 'utf8'));
+      if (process.platform !== 'win32' && (statSync(existsSync(file+'.sqlite') ? file+'.sqlite' : file).mode & 0o077) !== 0) throw new Error('配对文件权限异常，请先 chmod 600 配对文件。');
+      const data = readSqliteValue<{serviceId:string;pairingCode:string;url?:string}>(file);
       if (!data || typeof data.serviceId !== 'string' || typeof data.pairingCode !== 'string') throw new Error('Invalid pairing file; start the service to initialize pairing');
       if (json) {
         process.stdout.write(`${JSON.stringify({ serviceId: data.serviceId, pairingCode: data.pairingCode, ...(explicitUrl ? { url: explicitUrl } : typeof data.url === 'string' ? { url: data.url } : {}) })}\n`);

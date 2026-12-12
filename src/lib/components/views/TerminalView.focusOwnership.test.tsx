@@ -5,13 +5,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('../../i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock('../../terminal/factory', () => ({ createVeymuxAPI: () => ({}) }));
-const viewport = vi.hoisted(() => ({ focus: vi.fn(), refresh: vi.fn() }));
+const viewport = vi.hoisted(() => ({ focus: vi.fn(), refresh: vi.fn(), ensureSizeMatches: vi.fn() }));
 vi.mock('../terminal/TerminalViewport', () => ({
   TerminalViewport: React.forwardRef(function Viewport(_props, ref) {
     const input = React.useRef<HTMLTextAreaElement>(null);
     React.useImperativeHandle(ref, () => ({
       focus: () => { viewport.focus(); input.current?.focus(); },
       blur: () => input.current?.blur(), requestRefresh: viewport.refresh,
+      ensureSizeMatches: viewport.ensureSizeMatches,
       serializeSnapshot: () => null,
     }));
     return <textarea ref={input} data-terminal-input-anchor="true" aria-label="终端输入" />;
@@ -43,6 +44,7 @@ it('never echoes native window focus back into an already focused terminal input
   fireEvent.focus(window);
   act(() => vi.advanceTimersByTime(60));
   expect(viewport.refresh).toHaveBeenCalled();
+  expect(viewport.ensureSizeMatches).toHaveBeenCalledWith('window-focus');
   expect(viewport.focus).not.toHaveBeenCalled();
 });
 it('cancels passive focus restoration when the window loses focus before the timer fires', () => {

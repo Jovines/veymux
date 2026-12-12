@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Router, type Request } from 'express';
 import { CollaborationError } from './collaborationProtocol.js';
 import { assertPeerRegistrationAuthority } from './collaborationPeerTransport.js';
@@ -35,11 +36,36 @@ export function collaborationTaskRoutes(options: { agent: boolean; store: Collab
       catch (error) { res.status(error instanceof CollaborationError ? error.httpStatus : 400).json({ ok: false,
         code: error instanceof CollaborationError ? error.code : 'TASK_ERROR', error: error instanceof Error ? error.message : String(error) }); }
     };
-  router.get('/', run((req, { tasks, actor }) => {
-    const requested = typeof req.query.group === 'string' ? groupId(req.query.group) : null;
-    const groups = requested ? [requested] : actor ? options.store.groupsForSession(actor.sessionId).map(g => g.id) : options.store.list().map(g => g.id);
-    return { tasks: groups.flatMap(id => tasks.list(id, actor, req.query.purpose ?? (options.agent ? 'all' : 'interactive'))) };
-  }));
+  const listCache = new Map<string, { revision: string; body: string }>();
+  router.get('/', async (req, res) => {
+    try {
+      const { tasks, actor } = context(req);
+      const requested = typeof req.query.group === 'string' ? groupId(req.query.group) : null;
+      const purpose = req.query.purpose ?? (options.agent ? 'all' : 'interactive');
+      const actorKey = actor ? `${actor.serviceId}:${actor.sessionId}` : 'admin';
+      const cacheKey = `${tasks.version}:${options.store.version}:${requested ?? '*'}:${actorKey}:${String(purpose)}`;
+      let cached = listCache.get(cacheKey);
+      if (!cached) {
+        if (listCache.size >= 64) listCache.clear();
+        const groups = requested ? [requested] : actor ? options.store.groupsForSession(actor.sessionId).map(g => g.id) : options.store.list().map(g => g.id);
+        const taskList = groups.flatMap(id => tasks.list(id, actor, purpose));
+        const revision = createHash('sha256').update(cacheKey).update(JSON.stringify(taskList)).digest('base64url').slice(0, 16);
+        const body = JSON.stringify({ tasks: taskList, revision });
+        cached = { revision, body };
+        listCache.set(cacheKey, cached);
+      }
+      if (typeof req.query.revision === 'string' && req.query.revision === cached.revision) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ unchanged: true, revision: cached.revision });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.type('application/json').send(cached.body);
+    } catch (error) {
+      res.status(error instanceof CollaborationError ? error.httpStatus : 400).json({ ok: false,
+        code: error instanceof CollaborationError ? error.code : 'TASK_ERROR', error: error instanceof Error ? error.message : String(error) });
+    }
+  });
   router.get('/:taskId', run(async (req, { tasks, actor }) => ({ task: await tasks.get(req.params.taskId, actor) })));
   const input = (req: Request, peers: CollaborationService) => {
     const body = req.body?.input;

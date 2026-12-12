@@ -1,5 +1,6 @@
+import { readSqliteValue, writeSqliteValue } from './sqliteValue.js';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { computerLoginKey, type ComputerProfile } from '../shared/computerPreferences.js';
@@ -15,16 +16,14 @@ export class ComputerCredentialStore {
   }
   private id(profile: ComputerProfile) { return createHash('sha256').update(computerLoginKey(profile)).digest('hex'); }
   private records(): Record<string, RecordValue> {
-    if (!existsSync(this.file)) return {};
-    const bytes = readFileSync(this.file);
-    if (bytes.length > 1024 * 1024) throw new Error('COMPUTER_CREDENTIALS_READ_FAILED');
-    const data: unknown = JSON.parse(bytes.toString());
+    const data: unknown = readSqliteValue(this.file);
+    if (data === null) return {};
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('COMPUTER_CREDENTIALS_READ_FAILED');
     return data as Record<string, RecordValue>;
   }
   private key(): Buffer {
     if (!existsSync(this.keyFile)) {
-      if (existsSync(this.file)) throw new Error('COMPUTER_CREDENTIALS_KEY_MISSING');
+      if (Object.keys(this.records()).length) throw new Error('COMPUTER_CREDENTIALS_KEY_MISSING');
       mkdirSync(this.directory, { recursive: true, mode: 0o700 });
       try { writeFileSync(this.keyFile, randomBytes(32), { flag: 'wx', mode: 0o600 }); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
@@ -35,12 +34,7 @@ export class ComputerCredentialStore {
     return key;
   }
   private write(records: Record<string, RecordValue>) {
-    mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-    const temporary = `${this.file}.${randomBytes(8).toString('hex')}.tmp`;
-    try {
-      writeFileSync(temporary, JSON.stringify(records), { flag: 'wx', mode: 0o600 });
-      renameSync(temporary, this.file);
-    } finally { if (existsSync(temporary)) unlinkSync(temporary); }
+    writeSqliteValue(this.file, records);
   }
   has(profile: ComputerProfile): boolean { return Boolean(this.records()[this.id(profile)]); }
   get(profile: ComputerProfile): string | null {

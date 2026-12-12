@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { LoadedPlugin } from './plugins.js';
 import {
   agentBySlug,
+  buildAgentYoloCommand,
   buildResumeCommand,
   detectAgentFromArgv,
   detectAgentFromCommand,
@@ -57,6 +58,7 @@ describe('detectAgentFromArgv', () => {
     for (const [cmd, slug] of cases) {
       expect(detectAgentFromArgv([cmd])?.slug).toBe(slug);
     }
+    expect(agentBySlug('pi')?.icon).toBe('pi');
   });
 
   it('detects kimi through interpreter wrappers', () => {
@@ -218,5 +220,63 @@ describe('buildResumeCommand', () => {
       .toBe('kimi --yolo --session s-3');
     expect(buildResumeCommand(kimi, 's-4', ['kimi', '--continue']))
       .toBe('kimi --session s-4');
+  });
+
+  it('registers antigravity icon and resumes via --resume', () => {
+    const agy = agentBySlug('antigravity')!;
+    expect(agy.icon).toBe('antigravity');
+    expect(buildResumeCommand(agy, 'conv-123', null)).toBe('agy --resume conv-123');
+    expect(buildResumeCommand(agy, 'conv-2', ['agy', '--conversation', 'conv-1', '--model', 'pro']))
+      .toBe('agy --model pro --resume conv-2');
+    expect(inferResumeSessionId(agy, ['agy', '--conversation', 'conv-9'])).toBe('conv-9');
+    expect(inferResumeSessionId(agy, ['agy', '-r', 'conv-8'])).toBe('conv-8');
+  });
+});
+
+describe('buildAgentYoloCommand', () => {
+  afterEach(() => clearPluginAgents());
+
+  it('builds verified YOLO commands for built-in agents and preserves detected alias', () => {
+    expect(buildAgentYoloCommand(agentBySlug('claude')!, 'claude')).toBe('claude --dangerously-skip-permissions');
+    expect(buildAgentYoloCommand(agentBySlug('claude')!, 'claude-code')).toBe('claude-code --dangerously-skip-permissions');
+    expect(buildAgentYoloCommand(agentBySlug('codex')!, 'codex')).toBe('codex --dangerously-bypass-approvals-and-sandbox');
+    expect(buildAgentYoloCommand(agentBySlug('gemini')!, 'gemini')).toBe('gemini --approval-mode=yolo');
+    expect(buildAgentYoloCommand(agentBySlug('aider')!, 'aider')).toBe('aider --yes-always');
+    expect(buildAgentYoloCommand(agentBySlug('opencode')!, 'opencode')).toBe('opencode --auto');
+    expect(buildAgentYoloCommand(agentBySlug('copilot')!, 'copilot')).toBe('copilot --yolo');
+    expect(buildAgentYoloCommand(agentBySlug('cursor')!, 'cursor-agent')).toBe('cursor-agent --yolo');
+    expect(buildAgentYoloCommand(agentBySlug('goose')!, 'goose')).toBe('GOOSE_MODE=auto goose');
+    expect(buildAgentYoloCommand(agentBySlug('hermes')!, 'hermes')).toBe('hermes --yolo');
+    expect(buildAgentYoloCommand(agentBySlug('vibe')!, 'vibe')).toBe('vibe --yolo');
+    expect(buildAgentYoloCommand(agentBySlug('antigravity')!, 'agy')).toBe('agy --dangerously-skip-permissions');
+    expect(buildAgentYoloCommand(agentBySlug('grok')!, 'grok')).toBe('grok --yolo');
+    expect(buildAgentYoloCommand(agentBySlug('qwen')!, 'qwen')).toBe('qwen --yolo');
+    expect(buildAgentYoloCommand(agentBySlug('kimi')!, 'kimi')).toBe('kimi --yolo');
+  });
+
+  it('returns undefined for agents without a separate interactive YOLO CLI flag', () => {
+    expect(buildAgentYoloCommand(agentBySlug('pi')!, 'pi')).toBeUndefined();
+    expect(buildAgentYoloCommand(agentBySlug('amp')!, 'amp')).toBeUndefined();
+    expect(buildAgentYoloCommand(agentBySlug('auggie')!, 'auggie')).toBeUndefined();
+    expect(buildAgentYoloCommand(agentBySlug('droid')!, 'droid')).toBeUndefined();
+  });
+
+  it('supports plugin-declared yoloCommand with optional {command} placeholder', () => {
+    registerPluginAgents([{
+      manifest: {
+        version: 2,
+        slug: 'yolo-plugin',
+        displayName: 'Yolo Plugin',
+        aliases: ['yolo-plugin', 'yp'],
+        accentColor: '#4385BE',
+        yoloCommand: '{command} --auto-yes',
+      },
+      dir: '/tmp/yolo-plugin',
+      iconPath: null,
+      iconMtime: 0,
+      source: null,
+    } as LoadedPlugin]);
+    const plugin = agentBySlug('yolo-plugin')!;
+    expect(buildAgentYoloCommand(plugin, 'yp')).toBe('yp --auto-yes');
   });
 });

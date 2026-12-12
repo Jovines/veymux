@@ -409,6 +409,10 @@ export type TranslationDictionary = {
     runningSessionButtonHint: string;
     attentionButton: string;
     attentionButtonHint: string;
+    workspacesFeature: string;
+    workspacesFeatureHint: string;
+    todosFeature: string;
+    todosFeatureHint: string;
     updateAvailable: (params: TranslatorParams) => string;
     updateInstalling: string;
     updateReady: string;
@@ -468,6 +472,12 @@ export type TranslationDictionary = {
     commandPreset: string;
     commandPresetName: string;
     agentDefaultCommand: string;
+    agentYoloCommand: string;
+    agentLaunchMode: string;
+    agentModeNormal: string;
+    agentModeYolo: string;
+    agentModeYoloHint: string;
+    currentDefaultMode: string;
     addAgentCommand: string;
     currentAgentCommand: string;
     sharedAgentCommandsHint: string;
@@ -677,6 +687,10 @@ export type TranslationDictionary = {
     loadingVideo: string;
     videoPreviewHint: string;
     videoLoadFailed: string;
+    loadingAudio: string;
+    audioPreviewHint: string;
+    audioLoadFailed: string;
+    audioTooLarge: string;
     videoUnsupported: string;
     videoPlay: string;
     videoPause: string;

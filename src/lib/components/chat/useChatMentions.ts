@@ -15,7 +15,8 @@ export function useChatMentions(sessionId: string, enabled: boolean, open: boole
   useEffect(() => {
     if (!enabled || !open) return;
     let alive = true;
-    setStatus('loading');
+    // Keep the last successful roster usable while refreshing on reopen.
+    setStatus(previous => previous === 'ready' ? 'ready' : 'loading');
     const update = (data: { groups: CollaborationGroup[]; sessions: OrchestrationSession[] }) => { if (alive) {
       setGroups(data.groups); setSnapshots(data.sessions.filter(session => session.sessionId.startsWith('remote:'))); setStatus('ready');
     } };

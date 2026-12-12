@@ -1,3 +1,5 @@
+import { spySqliteCommits } from '../../../tests/helpers/sqliteCommits.js';
+import { readStoredFixture, writeStoredFixture } from '../../../tests/helpers/storedState.js';
 // @vitest-environment node
 import fs from 'node:fs';
 import path from 'node:path';
@@ -179,25 +181,21 @@ it('detects an orphan reappearing after release rather than silently adopting it
 });
 it('requires a durable release intent before destroying anything', async () => {
   const f = await fixture(); f.exit();
-  const rename = fs.renameSync;
-  vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
-    if (to === f.file && JSON.parse(fs.readFileSync(from, 'utf8')).sessions[0].state === 'releasing') throw new Error('disk failure');
-    return rename(from, to);
+  const failure=spySqliteCommits().mockImplementation((_sql,db)=>{
+    if (db.prepare("SELECT text FROM state_nodes WHERE path='/sessions/0/state'").get()?.text === 'releasing') throw new Error('disk failure');
   });
   await expect(f.sessions.release(f.p, f.created.session_id, 1, 'release')).rejects.toThrow('disk failure');
   expect(f.api.release).not.toHaveBeenCalled(); expect(f.facts.exists).toBe(true);
-  expect(JSON.parse(fs.readFileSync(f.file, 'utf8')).sessions[0].generation).toBe(1);
+  expect(readStoredFixture(f.file).sessions[0].generation).toBe(1); failure.mockRestore();
 });
 it('reconciles a crash between real teardown and final persistence without a second teardown or launch', async () => {
   const f = await fixture(); f.exit();
-  const rename = fs.renameSync;
-  const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
-    if (to === f.file && JSON.parse(fs.readFileSync(from, 'utf8')).sessions[0].state === 'released') throw new Error('final persistence interrupted');
-    return rename(from, to);
+  const spy=spySqliteCommits().mockImplementation((_sql,db)=>{
+    if (db.prepare("SELECT text FROM state_nodes WHERE path='/sessions/0/state'").get()?.text === 'released') throw new Error('final persistence interrupted');
   });
   await expect(f.sessions.release(f.p, f.created.session_id, 1, 'release')).rejects.toThrow('interrupted');
   expect(f.api.release).toHaveBeenCalledTimes(1); expect(f.facts.exists).toBe(false);
-  expect(JSON.parse(fs.readFileSync(f.file, 'utf8')).sessions[0].state).toBe('releasing');
+  expect(readStoredFixture(f.file).sessions[0].state).toBe('releasing');
   spy.mockRestore(); f.sessions.close();
   const restarted = new IntegrationSessions(f.file, f.api); closers.push(() => restarted.close());
   expect(await restarted.get(f.p, f.created.session_id)).toMatchObject({ state: 'released', generation: 2, terminal_binding: null, runtime_present: false });
@@ -218,9 +216,9 @@ it('does not let a stale released observation overwrite a concurrent successful 
 });
 it('requires explicit legacy fingerprint confirmation and refuses changed wrapper content or plugin semantics', async () => {
   const f = await fixture(); f.exit(); f.sessions.close();
-  const doc = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  const doc = readStoredFixture(f.file);
   delete doc.sessions[0].resume_configuration_fingerprint; delete doc.sessions[0].generation;
-  fs.writeFileSync(f.file, JSON.stringify(doc));
+  writeStoredFixture(f.file,doc);
   const legacy = new IntegrationSessions(f.file, f.api); closers.push(() => legacy.close());
   await expect(legacy.release(f.p, f.created.session_id, 1, 'release')).rejects.toMatchObject({ code: 'RESUME_CONFIGURATION_UNCONFIRMED' });
   const config = await legacy.resumeConfiguration(f.created.session_id);

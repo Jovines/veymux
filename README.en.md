@@ -34,7 +34,7 @@ Commands run on the machine hosting the Veymux service. The browser, PWA, and ma
 | Component | Requirement |
 | --- | --- |
 | Service host | macOS or Linux; Windows users can try a Linux environment under WSL2 |
-| Runtime | **Node.js 22+** and npm |
+| Runtime | **Node.js 22.16+ (22 LTS) or 24+** and npm |
 | Persistent sessions | `tmux` available in `PATH` |
 | Web client | A current Chrome, Edge, Firefox, or Safari; use HTTPS for phone access and PWA installation |
 | macOS app | The current packaging target is Apple Silicon / arm64; see [Releases](https://github.com/Jovines/veymux/releases) |
@@ -87,7 +87,7 @@ Without certificates, the local URL is `http://localhost:9834`. With certificate
 
 Download the DMG from [GitHub Releases](https://github.com/Jovines/veymux/releases). The connection center connects to independently running local, LAN, or public Veymux services.
 
-When Node.js 22+ and the CLI are available, the app detects and starts the local service as needed. When the CLI is missing, **安装并启动** installs it into `~/.veymux/cli`. If Node.js is missing or outdated, the connection center offers its official download page. Quitting the app leaves the standalone service running.
+When Node.js 22.16+ (22 LTS) or 24+ and the CLI are available, the app detects and starts the local service as needed. When the CLI is missing, **安装并启动** installs it into `~/.veymux/cli`. If Node.js is missing or outdated, the connection center offers its official download page. Quitting the app leaves the standalone service running.
 
 The app adds native windows, shortcuts, Finder file interactions, and application updates. See the [macOS guide](docs/macos-desktop.md) for build, signing, and upgrade details.
 
@@ -220,7 +220,7 @@ npm test -- --run        # One test run
 npm run build           # Build web client and server
 ```
 
-Build output lives in `dist/client/` and `dist/server/`. Start built output with `npm start`. To build and install the CLI globally from source, use `./install-local.sh`; terminal I/O does not build or load `node-pty`. See [CONTRIBUTING.md](CONTRIBUTING.md) for review and verification expectations.
+Build output lives in `dist/client/` and `dist/server/`. Start built output with `npm start`. To build and install the CLI globally from source, use `./install-local.sh`; terminal I/O uses tmux control mode and storage uses Node’s built-in SQLite. See [CONTRIBUTING.md](CONTRIBUTING.md) for review and verification expectations.
 
 The stack includes React, TypeScript, Vite, xterm.js, Zustand, Tailwind CSS, Express, ws, tmux control mode, and Rust/Tauri for the macOS client.
 
@@ -260,7 +260,7 @@ If Veymux helps your workflow, consider starring the repository or sharing it wi
 
 Veymux uses the [MIT License](LICENSE). Bundled dependencies and fonts retain their own licenses; see [third-party notices](public/third-party-notices.txt).
 
-Thanks to [xterm.js](https://github.com/xtermjs/xterm.js), [tmux](https://github.com/tmux/tmux), [node-pty](https://github.com/microsoft/node-pty), [noVNC](https://github.com/novnc/noVNC), and the other open-source projects that make Veymux possible. The interface uses [Flexoki](https://stephango.com/flexoki).
+Thanks to [xterm.js](https://github.com/xtermjs/xterm.js), [tmux](https://github.com/tmux/tmux), [noVNC](https://github.com/novnc/noVNC), and the other open-source projects that make Veymux possible. The interface uses [Flexoki](https://stephango.com/flexoki).
 
 <details>
 <summary>Project naming note</summary>

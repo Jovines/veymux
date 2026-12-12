@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  canRestoreDeadAgentShell,
   isConfirmedAgentResumeProcess,
   normalizePersistedAgentResumeInfo,
 } from './resumePersistence.js';
@@ -24,18 +23,6 @@ describe('persisted Agent resume metadata', () => {
     expect(normalizePersistedAgentResumeInfo({ slug: 'codex', sessionId: '' })).toBeNull();
     expect(normalizePersistedAgentResumeInfo({ slug: 'codex;evil', sessionId: 'abc' })).toBeNull();
     expect(normalizePersistedAgentResumeInfo({ slug: 'codex', sessionId: 'abc;evil' })).toBeNull();
-  });
-
-  it('keeps a dead shell only when both cwd and Agent session id can restore it', () => {
-    const agentResume = normalizePersistedAgentResumeInfo({
-      slug: 'claude',
-      sessionId: 'session-1',
-      launchArgv: ['claude'],
-      updatedAt: 10,
-    });
-    expect(canRestoreDeadAgentShell({ cwd: '/repo', agentResume })).toBe(true);
-    expect(canRestoreDeadAgentShell({ cwd: null, agentResume })).toBe(false);
-    expect(canRestoreDeadAgentShell({ cwd: '/repo', agentResume: null })).toBe(false);
   });
 
   it('confirms recovery from a matching live resume process', () => {

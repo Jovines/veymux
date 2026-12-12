@@ -182,7 +182,7 @@ it('uses the server calendar normalization for a nonexistent DST wall time', asy
 });
 it('refuses storage admission without launching or losing an accepted prior run', async () => {
   const c = store.saveCollector({ name: '容量', config });
-  const size = fs.statSync(file).size;
+  const size = store.storageStatus().bytes;
   store = new TodoStore(file, { maxBytes: size + 32 }); runner = new TodoRunner(store, runtime);
   const before = store.snapshot();
   await expect(runner.start('collect', c.id, undefined, 'capacity')).rejects.toThrow('容量上限');

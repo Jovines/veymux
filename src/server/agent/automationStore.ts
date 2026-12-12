@@ -1,5 +1,4 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import { readSqliteValue, writeSqliteValue } from '../utils/sqliteValue.js';
 import crypto from 'node:crypto';
 import { ALL_WEEKDAYS, nextDailyRunAt, normalizeDailyTimes, type DailySchedule } from '../shared/dailySchedule.js';
 
@@ -191,7 +190,7 @@ export class AutomationStore {
 
   private load(): void {
     try {
-      const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as Partial<AutomationDocument>;
+      const raw = readSqliteValue<Partial<AutomationDocument>>(this.filePath) ?? {};
       if (!Array.isArray(raw.automations)) return;
       this.document = {
         version: 1,
@@ -209,9 +208,6 @@ export class AutomationStore {
   }
 
   private persist(): void {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const temporaryPath = `${this.filePath}.${process.pid}.tmp`;
-    fs.writeFileSync(temporaryPath, JSON.stringify(this.document, null, 2), { mode: 0o600 });
-    fs.renameSync(temporaryPath, this.filePath);
+    writeSqliteValue(this.filePath, this.document);
   }
 }

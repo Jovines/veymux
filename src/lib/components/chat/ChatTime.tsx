@@ -1,8 +1,19 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
+
+// Reuse ICU formatters across messages instead of constructing one for every
+// timestamp on each conversation render. Refresh after page resume in case
+// the viewer's timezone changed while the page was suspended.
+let clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const fullDateOptions = { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' } as const;
+let fullDate = new Intl.DateTimeFormat(undefined, fullDateOptions);
+if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => {
+  clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  fullDate = new Intl.DateTimeFormat(undefined, fullDateOptions);
+});
 
 export function chatTime(at: number, now = Date.now()): string {
   const date = new Date(at), today = new Date(now);
-  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const time = clock.format(date);
   const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
   if (sameDay(date, today)) return time;
   const yesterday = new Date(today);
@@ -12,7 +23,7 @@ export function chatTime(at: number, now = Date.now()): string {
   return `${date.getFullYear() === today.getFullYear() ? day : `${date.getFullYear()}年${day}`} ${time}`;
 }
 
-export function ChatTime({ at, className }: { at: number; className?: string }) {
+export const ChatTime = memo(function ChatTime({ at, className }: { at: number; className?: string }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
@@ -29,5 +40,5 @@ export function ChatTime({ at, className }: { at: number; className?: string }) 
     document.addEventListener('visibilitychange', refresh);
     return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', refresh); };
   }, []);
-  return <time className={className} dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString()}>{chatTime(at, now)}</time>;
-}
+  return <time className={className} dateTime={new Date(at).toISOString()} title={fullDate.format(at)}>{chatTime(at, now)}</time>;
+});

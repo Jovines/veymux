@@ -27,7 +27,7 @@ Describe the workflow, the current obstacle, and the outcome you need. Discuss s
 
 ## 本地开发 / Local development
 
-需要 Node.js 22+、npm 和 tmux。`node-pty` 编译依赖见 [README](README.md#运行环境)。Fork 仓库后克隆自己的副本，或克隆上游用于本地开发：
+需要 Node.js 22.16+（22 LTS）或 24+、npm 和 tmux。存储使用 Node 内置 SQLite，无需编译终端或 SQLite 原生插件。Fork 仓库后克隆自己的副本，或克隆上游用于本地开发：
 
 ```bash
 git clone https://github.com/Jovines/veymux.git
@@ -38,7 +38,7 @@ npm run dev
 
 访问 `http://localhost:9833`；后端开发端口是 9835，正式服务端口是 9834。可用 `npm run dev:client` / `npm run dev:server` 单独运行前后端。
 
-Use Node.js 22+, npm, and tmux. Open `http://localhost:9833`; the development backend uses 9835, while the installed service uses 9834. Your AI CLI is installed and authenticated separately.
+Use Node.js 22.16+（22 LTS）或 24+, npm, and tmux. Open `http://localhost:9833`; the development backend uses 9835, while the installed service uses 9834. Your AI CLI is installed and authenticated separately.
 
 ## 改动与验证 / Changes and verification
 

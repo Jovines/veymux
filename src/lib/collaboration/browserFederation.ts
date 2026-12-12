@@ -94,20 +94,34 @@ export function installBrowserCollaboration(): BrowserCollaboration | undefined 
       return result;
     },
   };
+  let timer: number | undefined;
+  const ensureTimer = () => {
+    if (stopped) return;
+    if (services.length >= 2 && timer === undefined) {
+      timer = window.setInterval(() => void synchronize(), 5000);
+    } else if (services.length < 2 && timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+  };
   const synchronize = async () => {
     if (stopped || document.hidden || !navigator.onLine || !savedConnection()) return;
     refreshServices();
+    ensureTimer();
     if (services.length < 2) return;
     await federation.refresh().catch(() => {});
   };
   window.__veymuxCollaboration = bridge;
-  const timer = window.setInterval(() => void synchronize(), 2000);
+  const onStorage = () => { void synchronize(); };
+  window.addEventListener('storage', onStorage);
   document.addEventListener('visibilitychange', synchronize);
   window.addEventListener('online', synchronize);
   window.addEventListener('pageshow', synchronize);
   window.addEventListener('pagehide', event => {
     if (event.persisted) return;
-    stopped = true; clearInterval(timer);
+    stopped = true;
+    if (timer !== undefined) { clearInterval(timer); timer = undefined; }
+    window.removeEventListener('storage', onStorage);
     for (const pending of clients.values()) void pending.then(client => client.close()).catch(() => {});
     clients.clear();
   });

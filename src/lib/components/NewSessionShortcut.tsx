@@ -57,7 +57,7 @@ export function NewSessionShortcut({ onCreate, disabled, configureOpen, onConfig
       if (generation.current !== epoch) return;
       const agent = detected.find(item => item.slug === settings.newSessionAgentSlug);
       if (!configure && settings.newSessionShortcutAction === 'agent' && agent) {
-        onCreate({ command: getAgentLaunchCommand(agent.slug, agent.command) }); return;
+        onCreate({ command: getAgentLaunchCommand(agent.slug, agent.command, agent.yoloCommand) }); return;
       }
       setAgents(detected);
       setAgentSlug(agent?.slug ?? detected[0]?.slug ?? '');
@@ -89,7 +89,7 @@ export function NewSessionShortcut({ onCreate, disabled, configureOpen, onConfig
     try {
       await updateSettings({ newSessionShortcutAction: action, ...(action === 'agent' ? { newSessionAgentSlug: agent!.slug } : {}) });
       window.dispatchEvent(new Event('veymux:new-session-preference-changed'));
-      if (dialog === 'launch') onCreate(action === 'agent' ? { command: getAgentLaunchCommand(agent!.slug, agent!.command) } : {});
+      if (dialog === 'launch') onCreate(action === 'agent' ? { command: getAgentLaunchCommand(agent!.slug, agent!.command, agent!.yoloCommand) } : {});
       setDialog(null); onConfigureClose();
     } catch { setError(zh ? '设置未保存，请检查连接后重试' : 'Preferences were not saved. Check your connection and retry.'); }
     finally { busy.current = false; setSaving(false); }

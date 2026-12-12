@@ -1,5 +1,4 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import { readSqliteValue, writeSqliteValue } from '../utils/sqliteValue.js';
 
 export type CollaborationRouteState = 'unchecked' | 'shell' | 'recovering' | 'detached' | 'ready' | 'agent-exited' | 'offline' | 'ambiguous' | 'identity-mismatch' | 'unavailable';
 
@@ -30,7 +29,7 @@ export class CollaborationRoutingStore {
 
   constructor(private readonly file: string) {
     try {
-      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const data = readSqliteValue<{ version:number; bindings:CollaborationBinding[] }>(file) ?? {version:1,bindings:[]};
       if (data.version !== 1 || !Array.isArray(data.bindings)) throw new Error('Invalid collaboration routing store');
       for (const binding of data.bindings) {
         if (!binding || typeof binding.sessionId !== 'string' || !['shell', 'tmux'].includes(binding.mode)
@@ -89,10 +88,7 @@ export class CollaborationRoutingStore {
 
   private persist(next: Map<string, CollaborationBinding>): void {
     this.assertReadable();
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    const temporary = `${this.file}.${process.pid}.tmp`;
-    fs.writeFileSync(temporary, JSON.stringify({ version: 1, bindings: [...next.values()] }), { mode: 0o600 });
-    fs.renameSync(temporary, this.file);
+    writeSqliteValue(this.file, { version:1, bindings:[...next.values()] });
     this.bindings = next;
   }
 }

@@ -1,3 +1,5 @@
+import { spySqliteCommits } from '../../../tests/helpers/sqliteCommits.js';
+import { storedFixtureText, writeStoredFixture, readStoredFixture } from '../../../tests/helpers/storedState.js';
 // @vitest-environment node
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,7 +18,7 @@ it('does not persist or notify on identical directory refreshes, including reord
   const store = new CollaborationStore(path.join(directory, 'groups.json'));
   store.mergeFederatedGroup(group());
   const changed = vi.fn(); store.subscribe(changed);
-  const write = vi.spyOn(fs, 'renameSync');
+  const write = spySqliteCommits();
   const reversed = Object.fromEntries(Object.entries(group()).reverse()) as ReturnType<typeof group>;
   for (let i = 0; i < 100; i++) store.mergeFederatedGroup(reversed);
   expect(write).not.toHaveBeenCalled(); expect(changed).not.toHaveBeenCalled();
@@ -31,7 +33,7 @@ it('merges independent context once and treats repeated stale context as no chan
   store.mergeFederatedGroup(group());
   store.mergeContext(group().id, { roles: { one: 'New owner' }, roleVersions: { one: { version: 'v2', updatedAt: 2 } } });
   const changed = vi.fn(); store.subscribe(changed);
-  const write = vi.spyOn(fs, 'renameSync');
+  const write = spySqliteCommits();
   store.mergeFederatedGroup(group());
   expect(write).not.toHaveBeenCalled(); expect(changed).not.toHaveBeenCalled();
   store.mergeFederatedGroup({ ...group(), name: 'New title', updatedAt: 3 });
@@ -50,9 +52,9 @@ it('keeps live directory observations in memory without rewriting message histor
   store.mergeFederatedGroup(liveGroup);
   const message = store.send({ groupId: group().id, fromSessionId: 'one', toSessionIds: [remoteId], kind: 'message', content: 'Keep this history' })[0]!;
   store.markDelivered([message.id]);
-  const committed = fs.readFileSync(file, 'utf8');
+  const committed = storedFixtureText(file);
   const changed = vi.fn(); store.subscribe(changed);
-  const write = vi.spyOn(fs, 'renameSync');
+  const write = spySqliteCommits();
   for (let updatedAt = 1; updatedAt <= 100; updatedAt++) {
     store.mergeFederatedGroup({ ...liveGroup, remoteSessions: [{ sessionId: remoteId, serviceOrigin: 'https://peer.test', serviceLabel: 'Peer',
       name: 'Worker', cwd: '/work', status: 'offline', capability: '', currentTask: '', updatedAt,
@@ -60,7 +62,7 @@ it('keeps live directory observations in memory without rewriting message histor
   }
   expect(store.getGroup(group().id)?.remoteSessions?.[0]?.updatedAt).toBe(100);
   expect(write).not.toHaveBeenCalled(); expect(changed).not.toHaveBeenCalled();
-  expect(fs.readFileSync(file, 'utf8')).toBe(committed);
+  expect(storedFixtureText(file)).toBe(committed);
   const reloaded = new CollaborationStore(file);
   expect(reloaded.getMessage(message.id)).toMatchObject({ content: 'Keep this history', status: 'delivered' });
   // A real edit at the same group timestamp still commits and notifies once.
@@ -76,18 +78,18 @@ const update = (version: string) => ({ sourceKey: 'source', sourceVersion: versi
 
 it('does zero history clones and writes for empty or duplicate appends at a 26 MB journal size', () => {
   const file = path.join(directory, 'events.json');
-  fs.writeFileSync(file, JSON.stringify({ version: 1, principals: [],
+  writeStoredFixture(file,{ version: 1, principals: [],
     events: Array.from({ length: 10000 }, (_, index) => ({ event_id: String(index), sequence: index + 1, group_id: 'group', payload: 'x'.repeat(2600) })),
-    sequences: { group: 10000 }, prunedThrough: {}, sources: { source: '1' }, consumers: {} }));
+    sequences: { group: 10000 }, prunedThrough: {}, sources: { source: '1' }, consumers: {} });
   const store = new IntegrationStore(file), changed = vi.fn(); store.subscribe(changed);
-  const clone = vi.spyOn(globalThis, 'structuredClone'), write = vi.spyOn(fs, 'renameSync');
+  const clone = vi.spyOn(globalThis, 'structuredClone'), write = spySqliteCommits();
   for (let i = 0; i < 100; i++) { store.append([]); store.append([update('1'), update('1')]); }
   expect(clone).not.toHaveBeenCalled(); expect(write).not.toHaveBeenCalled(); expect(changed).not.toHaveBeenCalled();
   store.append([update('2'), update('2')]);
   expect(clone).toHaveBeenCalledTimes(1); expect(write.mock.calls.length).toBeLessThan(5); expect(changed).toHaveBeenCalledTimes(1);
-  const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const doc = readStoredFixture(file);
   expect(doc.sequences.group).toBe(10001);
-  expect(doc.segments.reduce((count: number, segment: { count: number }) => count + segment.count, 0)).toBe(10000);
+  expect(doc.events.length).toBe(10000);
   const restarted = new IntegrationStore(file); clone.mockClear(); write.mockClear();
   restarted.append([update('2')]); expect(clone).not.toHaveBeenCalled(); expect(write).not.toHaveBeenCalled();
 });
@@ -95,11 +97,11 @@ it('does zero history clones and writes for empty or duplicate appends at a 26 M
 it('does not acknowledge a source update when its durable write fails', () => {
   const file = path.join(directory, 'events.json'), store = new IntegrationStore(file);
   const changed = vi.fn(); store.subscribe(changed);
-  vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(() => { throw new Error('disk unavailable'); });
+  spySqliteCommits().mockImplementationOnce(() => { throw new Error('disk unavailable'); });
   expect(() => store.append([update('1')])).toThrow('disk unavailable');
   expect(changed).not.toHaveBeenCalled();
   store.append([update('1')]); expect(changed).toHaveBeenCalledTimes(1);
-  expect(JSON.parse(fs.readFileSync(file, 'utf8')).segments[0].count).toBe(1);
+  expect(readStoredFixture(file).events.length).toBe(1);
 });
 
 it('batch receipts preserve reply identity filtering, delivery facts and detached snapshots', () => {

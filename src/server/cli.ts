@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readSqliteValue, writeSqliteValue } from './utils/sqliteValue.js';
 import { executeWorkspaceCommand, WORKSPACE_HELP } from './workspaces/cli.js';
 import './utils/brandMigration.js';
 import { parseTodoCommand, executeTodoCommand, TODO_HELP, type TodoCommand } from './todos/cli.js';
@@ -1943,7 +1944,7 @@ function isChangeAuditCliHunk(value: unknown): value is ChangeAuditCliHunk {
 
 function readChangeAuditSnapshot(source: string | true | undefined): ChangeAuditCliSnapshot | null {
   try {
-    const parsed = JSON.parse(fs.readFileSync(changeAuditSnapshotPath, 'utf8')) as Partial<ChangeAuditCliSnapshot>;
+    const parsed = readSqliteValue<Partial<ChangeAuditCliSnapshot>>(changeAuditSnapshotPath) ?? {};
     if (parsed.version !== 1 || !Array.isArray(parsed.hunks) || typeof parsed.createdAt !== 'number') return null;
     if (Date.now() - parsed.createdAt > CHANGE_AUDIT_SNAPSHOT_MAX_AGE_MS) return null;
     const sourceRoot = normalizeAuditSourceRoot(source);
@@ -1964,7 +1965,7 @@ function writeChangeAuditSnapshot(source: string | true | undefined, hunks: Chan
       sourceRoot: normalizeAuditSourceRoot(source),
       hunks,
     };
-    fs.writeFileSync(changeAuditSnapshotPath, JSON.stringify(payload), { mode: 0o600 });
+    writeSqliteValue(changeAuditSnapshotPath, payload);
   } catch {
     // Snapshot writes are best-effort; the CLI can always fall back to live git diff.
   }
@@ -3028,11 +3029,7 @@ function normalizePersistedCliSession(input: unknown): PersistedCliSession | nul
 
 function readGlobalCliSessionState(): GlobalCliSessionState {
   try {
-    if (!fs.existsSync(globalSessionStateFilePath)) {
-      return { sessions: [], updatedAt: Date.now() };
-    }
-    const raw = fs.readFileSync(globalSessionStateFilePath, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<GlobalCliSessionState> & { sessions?: unknown[] };
+    const parsed = readSqliteValue<Partial<GlobalCliSessionState> & { sessions?:unknown[] }>(globalSessionStateFilePath) ?? {};
     const sessions = Array.isArray(parsed.sessions)
       ? parsed.sessions
         .map((session) => normalizePersistedCliSession(session))
@@ -3051,7 +3048,7 @@ function readGlobalCliSessionState(): GlobalCliSessionState {
 
 function writeGlobalCliSessionState(state: GlobalCliSessionState): void {
   ensureStateDir();
-  fs.writeFileSync(globalSessionStateFilePath, JSON.stringify(state, null, 2));
+  writeSqliteValue(globalSessionStateFilePath, state);
 }
 
 function registerGuiTmuxSession(sessionName: string): void {

@@ -1,3 +1,4 @@
+import { writeSqliteValue } from '../utils/sqliteValue.js';
 import { androidRouteAccess } from '../shared/androidDevices.js';
 import { SessionSharingPresence } from './sessionSharing.js';
 import { collaborationSessionDisplayName } from '../utils/sessionDisplayName.js';
@@ -16,7 +17,6 @@ import { EventEmitter } from 'node:events';
 import type express from 'express';
 import type WebSocket from 'ws';
 import { createIdentity, importIdentity, exportIdentity, secureConnection, type Identity, type ByteDuplex } from './secureProtocol.js';
-import type { WebTransportDescriptor } from './webTransportProtocol.js';
 import { InvitationStore, validateInvitation, type InvitationInput } from './invitations.js';
 import { AuthorizationStore, type GrantInput, type AuthorizationGrant } from './authorization.js';
 import type { SessionAccessStore, SessionAccessClaims } from './sessionAccess.js';
@@ -28,9 +28,28 @@ import { markEncryptedRequest } from './requestContext.js';
 import { readTerminalHandshakeDimensions } from '../utils/terminalHandshakeDimensions.js';
 import { openAccessAllowed } from './openAccess.js';
 import { relayPasswordConfigured, requireRelayPassword } from './relaySecurity.js';
-import { isAuthEnabled, getPasswordCredentialFingerprint, getPasswordVerifier, getLoginBlockMs, recordLoginFailure, recordLoginSuccess } from '../utils/authProtection.js';
+import { isAuthEnabled, getPasswordCredentialFingerprint, getPasswordVerifier, getLoginBlockMs, recordLoginFailure, recordLoginSuccess, getAuthMutationVersion } from '../utils/authProtection.js';
 import { MAX_OPEN_SECURE_SOCKETS, MAX_SERVER_HTTP_REQUESTS } from './streamLimits.js';
+import { gzip as zlibGzip, gunzip as zlibGunzip } from 'node:zlib';
+import { promisify } from 'node:util';
+import { registerNativeRecordCompression } from './recordCompression.js';
 import { MAX_TRANSFER_WINDOW, TRANSFER_CHUNK_BYTES, TransferWindow, transferWindow } from './transferWindow.js';
+
+const gzipAsync = promisify(zlibGzip);
+const gunzipAsync = promisify(zlibGunzip);
+registerNativeRecordCompression({
+  gzip: input => gzipAsync(input, { level: 1 }),
+  gunzip: async (input, maxOutputLength) => {
+    try {
+      return await gunzipAsync(input, { maxOutputLength });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ERR_BUFFER_TOO_LARGE') {
+        throw new Error('Expanded record exceeds budget');
+      }
+      throw error;
+    }
+  },
+});
 
 interface SocketHandlers {
   terminal(socket: WebSocket, sessionId: string, clientId: string, options: {pushClientId?: string; sinceSeq?: number; streamEpoch?: string; flowControl?: boolean; independentTmux?: boolean; outputActive?: boolean}, dimensions?: {cols: number; rows: number}): void;
@@ -45,12 +64,30 @@ class LogicalSocket extends EventEmitter {
   readyState = 1;
   get bufferedAmount(): number { return this.channel.queuedBytesFor(this.id); }
   private readonly maxQueuedBytes: number;
-  constructor(private channel: PacketChannel, readonly id: string, private canRead: () => boolean, maxQueuedBytes = 4 * 1024 * 1024, private compress = false) {
+  private cachedAuthVersion = -1;
+  private cachedAuthCheckedAt = 0;
+  private cachedCanRead = false;
+  constructor(private channel: PacketChannel, readonly id: string, private canRead: () => boolean, maxQueuedBytes = 4 * 1024 * 1024, private compress = false, private authVersion?: () => number) {
     super(); this.maxQueuedBytes = maxQueuedBytes;
+  }
+  private checkCanRead(): boolean {
+    if (this.authVersion) {
+      const version = this.authVersion();
+      const now = Date.now();
+      if (this.cachedCanRead && version === this.cachedAuthVersion && now - this.cachedAuthCheckedAt < 250) {
+        return true;
+      }
+      const ok = this.canRead();
+      this.cachedAuthVersion = version;
+      this.cachedAuthCheckedAt = now;
+      this.cachedCanRead = ok;
+      return ok;
+    }
+    return this.canRead();
   }
   send(data: string): void {
     if (this.readyState !== 1) return;
-    if (!this.canRead()) { this.close(4003, 'Authorization revoked'); return; }
+    if (!this.checkCanRead()) { this.close(4003, 'Authorization revoked'); return; }
     // Apply the terminal backlog threshold to bytes already queued, leaving a
     // single protocol-valid record (up to MAX_PACKET) intact. Other logical
     // streams retain the shared channel budget and its own backpressure guard.
@@ -74,7 +111,6 @@ export interface FederationRuntimeOptions {
   sessionAccess?: () => SessionAccessStore | undefined;
   sessionAttachmentDirectory?: string;
   restoreSharedSession?: (sessionId: string) => Promise<boolean>;
-  webTransport?: () => WebTransportDescriptor | undefined;
   collaborationConnected?: (subjectId: string, rpc: CollaborationRpc) => () => void;
   collaborationDescriptor?: () => Record<string, unknown>;
   collaborationService?: (subjectId: string, packet: Packet) => Record<string, unknown> | Promise<Record<string, unknown>>;
@@ -122,7 +158,7 @@ export async function createFederationRuntime(app: express.Express, directory: s
   let pairingCode = randomBytes(32).toString('base64url');
   const savePairing = () => {
     const path = join(directory, 'pairing.json');
-    writeFileSync(path, JSON.stringify({ serviceId, pairingCode }, null, 2), { mode: 0o600 }); chmodSync(path, 0o600);
+    writeSqliteValue(path, { serviceId, pairingCode });
   };
   savePairing();
   const internalToken = randomBytes(32).toString('base64url');
@@ -217,15 +253,29 @@ export async function createFederationRuntime(app: express.Express, directory: s
         const policy = resolveAccessRequest(head.method, head.path);
         if (!full(subjectId) && !resourceHttpAllowed(resources(subjectId), head.method, head.path) && !attachmentRoot(head)) { if (!policy) throw new Error('API_NOT_ALLOWED'); check(policy.action, policy.sessionId); }
       };
+      const authVersion = () => store.version + invitations.version + getAuthMutationVersion();
       async function runHttp(id: string, operation: HttpOperation) {
+        let checkedVersion = -1;
         const scopeStamp = JSON.stringify([full(subjectId), resources(subjectId)]);
+        const ensureHttpAllowed = () => {
+          if (!sessionClaims) {
+            const v = authVersion();
+            if (v === checkedVersion) return;
+            if (scopeStamp !== JSON.stringify([full(subjectId), resources(subjectId)])) throw new Error('AUTHORIZATION_CHANGED');
+            httpAllowed(operation.head);
+            checkedVersion = v;
+            return;
+          }
+          if (scopeStamp !== JSON.stringify([full(subjectId), resources(subjectId)])) throw new Error('AUTHORIZATION_CHANGED');
+          httpAllowed(operation.head);
+        };
         const sendHttp = (packet: Packet) => {
           if (operations.get(id) !== operation || operation.abort.signal.aborted) throw new Error('CANCELLED');
-          if (scopeStamp !== JSON.stringify([full(subjectId), resources(subjectId)])) throw new Error('AUTHORIZATION_CHANGED');
-          httpAllowed(operation.head); send(packet);
+          ensureHttpAllowed();
+          send(packet);
         };
         try {
-          httpAllowed(operation.head);
+          ensureHttpAllowed();
           const attachment = attachmentRoot(operation.head);
           const requestResources = mergeShareResources([resources(subjectId), attachment ? { directories: [{ path: attachment, access: 'read' }] } : undefined]);
           const headers = new Headers({ 'x-veymux-inner': internalToken, 'x-veymux-device': subjectId,
@@ -240,7 +290,7 @@ export async function createFederationRuntime(app: express.Express, directory: s
           async function* uploadBody() {
             for await (const bytes of operation.body) {
               if (operation.abort.signal.aborted) throw new Error('CANCELLED');
-              httpAllowed(operation.head);
+              ensureHttpAllowed();
               yield bytes;
               // Undici requests the next chunk only after accepting the previous
               // chunk into its bounded network stream. No whole-body accumulator.
@@ -253,19 +303,19 @@ export async function createFederationRuntime(app: express.Express, directory: s
             duplex: 'half', signal: operation.abort.signal, redirect: 'manual' };
           const response = await fetch(baseUrl + operation.head.path, request);
           if (operation.state !== 'running') { await response.body?.cancel(); throw new Error(`UPLOAD_REJECTED_${response.status}`); }
-          httpAllowed(operation.head);
+          ensureHttpAllowed();
           sendHttp({ type: 'head', id, status: response.status, headers: Object.fromEntries([...response.headers].filter(([name]) => !['set-cookie', 'connection', 'transfer-encoding', 'content-encoding', 'content-length'].includes(name))) });
           const reader = response.body?.getReader();
           if (reader) while (true) {
-            httpAllowed(operation.head);
+            ensureHttpAllowed();
             const { done, value } = await reader.read(); if (done) break;
             for (let offset = 0; offset < value.length; offset += TRANSFER_CHUNK_BYTES) {
-              httpAllowed(operation.head);
+              ensureHttpAllowed();
               await operation.responseWindow.wait();
-              httpAllowed(operation.head);
+              ensureHttpAllowed();
               operation.responseWindow.sent();
               const chunk = value.subarray(offset, offset + TRANSFER_CHUNK_BYTES);
-              await channel!.sendBulk({ type: 'chunk', id, ...(operation.head.binaryChunks === true ? { bytes: chunk } : { data: toBase64(chunk) }) }, operation.abort.signal, () => httpAllowed(operation.head));
+              await channel!.sendBulk({ type: 'chunk', id, ...(operation.head.binaryChunks === true ? { bytes: chunk } : { data: toBase64(chunk) }) }, operation.abort.signal, () => ensureHttpAllowed());
             }
           }
           await operation.responseWindow.wait(true);
@@ -369,7 +419,7 @@ export async function createFederationRuntime(app: express.Express, directory: s
             send({ type: 'result', id: packet.id, ok: true });
           } else if (packet.type === 'permissions') {
             const grants = grantsFor(subjectId);
-            send({ type: 'result', id: packet.id, subjectId, serviceId, fullService: full(subjectId), grants, httpWindow: MAX_TRANSFER_WINDOW, binaryChunks: true, relayAuthorizationErrors: true, relaySelfTargetGuard: true, webTransport: options.webTransport?.() });
+            send({ type: 'result', id: packet.id, subjectId, serviceId, fullService: full(subjectId), grants, httpWindow: MAX_TRANSFER_WINDOW, binaryChunks: true, relayAuthorizationErrors: true, relaySelfTargetGuard: true });
           } else if (packet.type === 'session-list') {
             let inventory = await sessionInventory();
             if (options.restoreSharedSession && !full(subjectId)) {
@@ -380,11 +430,12 @@ export async function createFederationRuntime(app: express.Express, directory: s
               }
               if (restored) inventory = await sessionInventory();
             }
+            const isFullService = full(subjectId);
             const displayGrants = grantsFor(subjectId).filter(grant => grant.actions.some(action => ['session.view', 'session.chat-view', 'session.terminal-view'].includes(action))).reverse().sort((a, b) => b.createdAt - a.createdAt);
             const seen = new Set<string>();
             const items = inventory.flatMap(session => {
               const sessionId = session.backendSessionId;
-              if (typeof sessionId !== 'string' || !sessionId || seen.has(sessionId) || !allowed(subjectId, 'session.metadata', sessionId)) return [];
+              if (typeof sessionId !== 'string' || !sessionId || seen.has(sessionId) || (!isFullService && !allowed(subjectId, 'session.metadata', sessionId))) return [];
               seen.add(sessionId);
               const matches = (id: string) => id === session.sessionId || id === sessionId || stableSessionId(id) === session.sessionId;
               const displayGrant = displayGrants.find(grant => grant.scope.kind === 'service' || grant.scope.sessionIds.some(matches));
@@ -392,9 +443,9 @@ export async function createFederationRuntime(app: express.Express, directory: s
               return [{ sessionId, ...(typeof session.sessionId === 'string' ? { sourceSessionId: session.sessionId } : {}),
                 ...(options.sessionAttachmentDirectory ? { attachmentRoot: sessionAttachmentRoot(options.sessionAttachmentDirectory, typeof session.sessionId === 'string' ? session.sessionId : options.resolveSessionId?.(sessionId) || sessionId) } : {}),
                 name: appearance?.name || collaborationSessionDisplayName({ ...session, name: typeof session.name === 'string' ? session.name : sessionId } as Parameters<typeof collaborationSessionDisplayName>[0]), ...(appearance?.icon ? { icon: appearance.icon } : {}), live: session.live === true,
-                canWrite: allowed(subjectId, 'session.input', sessionId), canResize: allowed(subjectId, 'session.resize', sessionId),
-                canViewChat: allowed(subjectId, 'session.chat-view', sessionId), canViewTerminal: allowed(subjectId, 'session.terminal-view', sessionId),
-                canSendChat: allowed(subjectId, 'session.chat-send', sessionId), canClearChat: allowed(subjectId, 'session.chat-clear', sessionId) }];
+                canWrite: isFullService || allowed(subjectId, 'session.input', sessionId), canResize: isFullService || allowed(subjectId, 'session.resize', sessionId),
+                canViewChat: isFullService || allowed(subjectId, 'session.chat-view', sessionId), canViewTerminal: isFullService || allowed(subjectId, 'session.terminal-view', sessionId),
+                canSendChat: isFullService || allowed(subjectId, 'session.chat-send', sessionId), canClearChat: isFullService || allowed(subjectId, 'session.chat-clear', sessionId) }];
             });
             send({ type: 'result', id: packet.id, items });
           } else if (packet.type === 'session-sharing-status') {
@@ -538,7 +589,7 @@ export async function createFederationRuntime(app: express.Express, directory: s
             else if (url.pathname === '/api/control/ws') check('service.view');
             else if (androidMatch || computer) { if (!canView()) throw new Error('API_NOT_ALLOWED'); }
             else throw new Error('API_NOT_ALLOWED');
-            const logical = new LogicalSocket(channel, packet.id, canView, match ? 1024 * 1024 : undefined, !!match && packet.compression === 'gzip');
+            const logical = new LogicalSocket(channel, packet.id, canView, match ? 1024 * 1024 : undefined, !!match && packet.compression === 'gzip', sessionClaims ? undefined : authVersion);
             sockets.set(packet.id, { socket: logical, sessionId: match?.[1], android: androidMatch?.[1], computer, computerTarget: computer ? computerTarget : undefined,
               computerControl: computer && (full(subjectId) || resources(subjectId).computers?.some(c => c.host.toLowerCase() === computerTarget.host.toLowerCase() && c.protocol === computerTarget.protocol && c.port === computerTarget.port && c.access === 'control')), computerProtocol: computer ? url.searchParams.get('protocol') ?? 'vnc' : undefined });
             const shareStreamKey = `${presenceKey}:${packet.id}`;

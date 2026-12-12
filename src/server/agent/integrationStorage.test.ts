@@ -1,3 +1,6 @@
+import { readStoredFixture, writeStoredFixture } from '../../../tests/helpers/storedState.js';
+import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
 // @vitest-environment node
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,17 +22,17 @@ function setup(options: IntegrationStorageOptions = {}, retention = 10000) {
   store.page(p, 'inbox');
   return { file, store, issued, p };
 }
-const manifest = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8'));
+const manifest = (file:string) => readStoredFixture(file);
 
 it('migrates every legacy fact and metadata field, including pre-existing retention gaps, without reidentifying or acknowledging', () => {
   const f = setup(); f.store.append([fact(1), fact(2)]);
   const original = f.store.page(f.p, 'inbox').events;
   const legacy = { ...manifest(f.file), version: 1, events: original, prunedThrough: { group: 1 }, consumers: { 'bridge:group:inbox': 0 } };
   delete legacy.segments;
-  const bytes = Buffer.from(JSON.stringify(legacy, null, 2)); fs.writeFileSync(f.file, bytes);
-  const migrated = new IntegrationStore(f.file, 1, { maxBytes: 1, segmentBytes: 300 });
-  expect(fs.readFileSync(`${f.file}.v1-backup`)).toEqual(bytes);
-  expect(manifest(f.file)).toMatchObject({ version: 2, principals: legacy.principals, consumers: legacy.consumers,
+  const bytes = Buffer.from(JSON.stringify(legacy, null, 2)), legacyFile = f.file+'.legacy'; fs.writeFileSync(legacyFile, bytes);
+  const migrated = new IntegrationStore(legacyFile, 1, { maxBytes: 1, segmentBytes: 300 });
+  expect(fs.readFileSync(`${legacyFile}.pre-sqlite`)).toEqual(bytes);
+  expect(manifest(legacyFile)).toMatchObject({ version: 1, principals: legacy.principals, consumers: legacy.consumers,
     sources: legacy.sources, sequences: legacy.sequences, prunedThrough: legacy.prunedThrough });
   expect(migrated.storageStatus()).toMatchObject({ events: 2, state: 'full' });
   expect(() => migrated.page(f.p, 'inbox')).toThrow(expect.objectContaining({ code: 'EVENT_RETENTION_GAP' }));
@@ -47,7 +50,7 @@ it('flags retention gaps and stalled ACKs without retiring consumers or changing
     const page = f.store.page(f.p, 'inbox'); f.store.ack(f.p, 'inbox', page.events[0]!.cursor);
     expect(f.store.consumerStatus()[0]).toMatchObject({ warning_code: null, confirmed_sequence: 1 });
     f.store.append([fact(2)]);
-    const doc = manifest(f.file); doc.prunedThrough.group = 2; fs.writeFileSync(f.file, JSON.stringify(doc));
+    const doc = manifest(f.file); doc.prunedThrough.group = 2; writeStoredFixture(f.file,doc);
     expect(new IntegrationStore(f.file).consumerStatus()[0]).toMatchObject({ warning_code: 'EVENT_RETENTION_GAP', attention_required: true, protects_events: true, confirmed_sequence: 1 });
   } finally { vi.useRealTimers(); }
 });
@@ -56,27 +59,25 @@ it('accepts multiple groups above the former whole-file 64 MiB ceiling and prese
   const f = setup({ maxBytes: 96 * 1024 * 1024, segmentBytes: 1024 * 1024 });
   f.store.append([fact(1, 'x'.repeat(33 * 1024 * 1024)), fact(1, 'y'.repeat(33 * 1024 * 1024), 'other')]);
   expect(f.store.storageStatus().event_bytes).toBeGreaterThan(64 * 1024 * 1024);
-  expect(fs.statSync(f.file).size).toBeLessThan(4096);
+  expect(f.store.storageStatus().format).toBe('sqlite-v1');
   const restarted = new IntegrationStore(f.file);
   expect(restarted.page(f.p, 'inbox').events[0]).toMatchObject({ event_id: 'original-group-1', sequence: 1, message_id: 'message-group-1' });
   expect(manifest(f.file).sequences).toEqual({ group: 1, other: 1 });
 });
 
-it('does not touch event segments for an ACK, a policy update or revocation', () => {
-  const f = setup({ segmentBytes: 700 }); f.store.append([fact(1), fact(2)]);
-  const before = manifest(f.file).segments;
-  const vectorWrite = vi.spyOn(fs, 'writevSync');
-  f.store.ack(f.p, 'inbox', f.store.page(f.p, 'inbox').events[0]!.cursor);
-  f.store.update(policy); f.store.revoke(policy.id);
-  expect(vectorWrite).not.toHaveBeenCalled(); expect(manifest(f.file).segments).toEqual(before);
+it('preserves unchanged event rows across an ACK, a policy update and revocation', () => {
+  const f = setup(); f.store.append([fact(1),fact(2)]);
+  const rows = () => { const db=new DatabaseSync(f.file+'.sqlite',{readOnly:true}); try { return db.prepare("SELECT key,json FROM records WHERE section='events' ORDER BY ordinal").all(); } finally { db.close(); } };
+  const before=rows(); f.store.ack(f.p,'inbox',f.store.page(f.p,'inbox').events[0]!.cursor);
+  f.store.update(policy); f.store.revoke(policy.id); expect(rows()).toEqual(before);
 });
 
 it('reserves the ACK path when full, reclaims only the confirmed prefix and retries the same source once', () => {
   const options = { maxBytes: 1400, segmentBytes: 700 }, f = setup(options);
   f.store.append([fact(1), fact(2)]);
-  const events = f.store.page(f.p, 'inbox').events, before = fs.readFileSync(f.file);
+  const events = f.store.page(f.p, 'inbox').events, before = JSON.stringify(manifest(f.file));
   expect(() => f.store.append([fact(3)])).toThrow(expect.objectContaining({ code: 'EVENT_STORAGE_FULL' }));
-  expect(fs.readFileSync(f.file)).toEqual(before); expect(f.store.storageStatus().state).toBe('full');
+  expect(JSON.stringify(manifest(f.file))).toEqual(before); expect(f.store.storageStatus().state).toBe('full');
   f.store.ack(f.p, 'inbox', events[0]!.cursor);
   f.store.append([fact(3)]); f.store.append([fact(3)]);
   const restarted = new IntegrationStore(f.file, 10000, options);
@@ -152,14 +153,17 @@ it('validates configuration and exact serialized UTF-8 byte boundaries', () => {
   expect(() => new IntegrationStore(f.file)).toThrow(expect.objectContaining({ code: 'INVALID_EVENT_STORAGE_CONFIG' }));
 });
 
-it('refuses corrupt or missing committed segments, and ignores unreferenced files', () => {
-  const f = setup(); f.store.append([fact(1)]);
-  const descriptor = manifest(f.file).segments[0], file = path.join(`${f.file}.segments`, descriptor.name);
-  fs.writeFileSync(path.join(`${f.file}.segments`, `${randomUUID()}.jsonl`), 'uncommitted garbage');
-  expect(new IntegrationStore(f.file).page(f.p, 'inbox').events).toHaveLength(1);
-  const original = fs.readFileSync(file); fs.writeFileSync(file, Buffer.alloc(original.length, 120));
-  expect(() => new IntegrationStore(f.file)).toThrow('integrity');
-  fs.unlinkSync(file); expect(() => new IntegrationStore(f.file)).toThrow();
+it('validates legacy segment integrity before import and ignores unreferenced legacy files', () => {
+  const f=setup(); f.store.append([fact(1)]);
+  const doc=manifest(f.file), legacyFile=path.join(directory,'legacy.json'), segments=legacyFile+'.segments';
+  fs.mkdirSync(segments); const name=randomUUID()+'.jsonl', bytes=Buffer.from(JSON.stringify(doc.events[0])+'\n');
+  fs.writeFileSync(path.join(segments,name),bytes);
+  fs.writeFileSync(legacyFile,JSON.stringify({...doc,version:2,events:undefined,segments:[{name,bytes:bytes.length,count:1,sha256:createHash('sha256').update(bytes).digest('hex')}]}));
+  fs.writeFileSync(path.join(segments,name),'corrupted'); expect(()=>new IntegrationStore(legacyFile)).toThrow('integrity');
+  fs.unlinkSync(path.join(segments,name)); expect(()=>new IntegrationStore(legacyFile)).toThrow();
+  fs.writeFileSync(path.join(segments,name),bytes); fs.writeFileSync(path.join(segments,randomUUID()+'.jsonl'),'orphan');
+  const migrated=new IntegrationStore(legacyFile); expect(migrated.page(f.p,'inbox').events).toHaveLength(1);
+  expect(fs.readFileSync(path.join(segments,name))).toEqual(bytes);
 });
 
 it('does not overwrite another writer with a stale manifest', () => {
@@ -168,32 +172,31 @@ it('does not overwrite another writer with a stale manifest', () => {
   expect(new IntegrationStore(f.file).page(f.p, 'inbox').events.map(event => event.sequence)).toEqual([1]);
 });
 
-it('quarantines a commit whose rename succeeded but directory fsync failed; reopen reconciles the durable version', () => {
-  const f = setup(); f.store.append([fact(1)]); const event = f.store.page(f.p, 'inbox').events[0]!;
-  const fsync = fs.fsyncSync; let calls = 0;
-  vi.spyOn(fs, 'fsyncSync').mockImplementation(fd => { if (++calls === 2) throw new Error('directory fsync failed'); fsync(fd); });
-  expect(() => f.store.ack(f.p, 'inbox', event.cursor)).toThrow('directory fsync failed');
-  expect(() => f.store.ack(f.p, 'inbox', event.cursor)).toThrow(expect.objectContaining({ code: 'EVENT_COMMIT_UNCONFIRMED' }));
-  vi.restoreAllMocks(); expect(new IntegrationStore(f.file).page(f.p, 'inbox').events).toEqual([]);
+it('quarantines a committed ACK whose confirmation was lost; reopen reconciles its durable version', () => {
+  const f=setup(); f.store.append([fact(1)]); const event=f.store.page(f.p,'inbox').events[0]!, exec=DatabaseSync.prototype.exec;
+  vi.spyOn(DatabaseSync.prototype,'exec').mockImplementation(function(this:DatabaseSync,sql:string){exec.call(this,sql);if(sql==='COMMIT')throw new Error('commit confirmation lost');});
+  expect(()=>f.store.ack(f.p,'inbox',event.cursor)).toThrow('commit confirmation lost');
+  expect(()=>f.store.ack(f.p,'inbox',event.cursor)).toThrow(expect.objectContaining({code:'EVENT_COMMIT_UNCONFIRMED'}));
+  vi.restoreAllMocks(); expect(new IntegrationStore(f.file).page(f.p,'inbox').events).toEqual([]);
 });
 
-it.each(['before-manifest', 'after-manifest'])('survives real process exit %s without half-committing sources or event identities', phase => {
+it.each(['before-commit', 'after-commit'])('survives real process exit %s without half-committing sources or event identities', phase => {
   const f = setup({ segmentBytes: 700 }); f.store.append([fact(1)]);
   const module = path.resolve('src/server/agent/integrationStore.ts');
-  const code = `import fs from 'node:fs'; import { IntegrationStore } from ${JSON.stringify(module)};
-    const file=process.argv[1], rename=fs.renameSync;
-    fs.renameSync=(from,to)=>{if(to===file && ${JSON.stringify(phase)}==='before-manifest')process.exit(37); rename(from,to); if(to===file && ${JSON.stringify(phase)}==='after-manifest')process.exit(37);};
+  const code = `import {DatabaseSync} from 'node:sqlite'; import { IntegrationStore } from ${JSON.stringify(module)};
+    const file=process.argv[1], exec=DatabaseSync.prototype.exec;
+    DatabaseSync.prototype.exec=function(sql){if(sql==='COMMIT' && ${JSON.stringify(phase)}==='before-commit')process.exit(37); exec.call(this,sql); if(sql==='COMMIT' && ${JSON.stringify(phase)}==='after-commit')process.exit(37);};
     new IntegrationStore(file,10000,{segmentBytes:700}).append([${JSON.stringify(fact(2))}]);`;
   let status: number | null = null;
   try { execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code, f.file], { stdio: 'pipe' }); }
   catch (error) { status = (error as { status: number }).status; }
   expect(status).toBe(37);
   const restarted = new IntegrationStore(f.file), events = restarted.page(f.p, 'inbox').events;
-  expect(events.map(event => event.event_id)).toEqual(phase === 'before-manifest' ? ['original-group-1'] : ['original-group-1', 'original-group-2']);
+  expect(events.map(event => event.event_id)).toEqual(phase === 'before-commit' ? ['original-group-1'] : ['original-group-1', 'original-group-2']);
   expect(manifest(f.file).sequences.group).toBe(events.length);
-  expect(manifest(f.file).sources['source:group:2']).toBe(phase === 'before-manifest' ? undefined : '1');
+  expect(manifest(f.file).sources['source:group:2']).toBe(phase === 'before-commit' ? undefined : '1');
   restarted.append([fact(2)]);
   expect(restarted.page(f.p, 'inbox').events.map(event => event.event_id)).toEqual(['original-group-1', 'original-group-2']);
   restarted.ack(f.p, 'inbox', restarted.page(f.p, 'inbox').events.at(-1)!.cursor);
-  expect(fs.readdirSync(`${f.file}.segments`).filter(name => name.endsWith('.jsonl')).length).toBe(manifest(f.file).segments.length);
+  expect(fs.existsSync(`${f.file}.segments`)).toBe(false);
 });

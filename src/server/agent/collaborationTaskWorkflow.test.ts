@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { readStoredFixture, writeStoredFixture } from '../../../tests/helpers/storedState.js';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -211,8 +212,8 @@ describe('classified collaboration workflows', () => {
   });
   it('requires classification on legacy goals and skips integration when a reviewed worktree contains no commits', () => {
     const root = goal();
-    const path = join(dir, 'tasks.json'), document = JSON.parse(readFileSync(path, 'utf8'));
-    delete document.tasks[0].workflow.workType; writeFileSync(path, JSON.stringify(document));
+    const path = join(dir, 'tasks.json'), document = readStoredFixture(path);
+    delete document.tasks[0].workflow.workType; writeStoredFixture(path,document);
     store = new CollaborationTaskStore(path);
     expect(() => store.create(owner, { idempotencyKey: randomUUID(), groupId: root.groupId, parentTaskId: root.id, title: '查询', spec: '只读查询', assignee: worker }, lead)).toThrow('--work-type read-only');
     const legacy = step(store.get(root.id)!, 'code');
@@ -251,9 +252,9 @@ describe('classified collaboration workflows', () => {
 
   it('counts review revisions within the current user follow-up rather than across unrelated earlier scopes', () => {
     const root = goal(), child = step(root, 'read-only'); store.activateScheduled(child.id, child.revision, worker);
-    const path = join(dir, 'tasks.json'), document = JSON.parse(readFileSync(path, 'utf8'));
+    const path = join(dir, 'tasks.json'), document = readStoredFixture(path);
     document.tasks.find((t: CollaborationTask) => t.id === child.id).workflow.maxRevisions = 1;
-    writeFileSync(path, JSON.stringify(document)); store = new CollaborationTaskStore(path);
+    writeStoredFixture(path,document); store = new CollaborationTaskStore(path);
     const changes = () => {
       const current = store.get(child.id)!;
       const report = apply(child.id, { kind: 'report', attemptId: current.activeAttemptId!, status: 'complete', content: '需核对的结果' }, worker);

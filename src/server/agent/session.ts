@@ -274,8 +274,12 @@ export function buildHookSequence(agent: string, event: string, stdinJson: strin
     event,
   };
   if (statusId) body.status = statusId;
-  for (const [key, alias] of [['session_id', 'sessionId'], ['message', 'message'], ['cwd', 'cwd']] as const) {
-    const v = nonEmpty(payload[key]) ?? nonEmpty(payload[alias]);
+  for (const [key, aliases] of [
+    ['session_id', ['session_id', 'sessionId', 'conversationId']],
+    ['message', ['message']],
+    ['cwd', ['cwd']],
+  ] as const) {
+    const v = aliases.map((alias) => nonEmpty(payload[alias])).find((value) => value !== null) ?? null;
     if (v) body[key] = v;
   }
   if (event === 'prompt-submit') {

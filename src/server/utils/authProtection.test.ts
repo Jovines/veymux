@@ -1,3 +1,4 @@
+import { storedFixtureText, storedFixturePath, readStoredFixture, writeStoredFixture } from '../../../tests/helpers/storedState.js';
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs';
@@ -32,19 +33,19 @@ describe('authentication attack regressions', () => {
   it('persists only token hashes and survives a restart with file-based credentials', async () => {
     const session = auth.createSession();
     const file = path.join(directory, '.veymux/auth-sessions.json');
-    expect(fs.readFileSync(file, 'utf8')).not.toContain(session.token);
-    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect(storedFixtureText(file)).not.toContain(session.token);
+    expect(fs.statSync(storedFixturePath(file)).mode & 0o777).toBe(0o600);
     vi.resetModules();
     const restarted = await import('./authProtection.js');
     expect(restarted.isSessionValid(session.token)).toBe(true);
-    const stored = JSON.parse(fs.readFileSync(file, 'utf8')).sessions[0].token;
+    const stored = readStoredFixture(file).sessions[0].token;
     expect(restarted.isSessionValid(stored)).toBe(false);
   });
 
   it('rejects old sessions when a separate CLI process changes the password', () => {
     const session = auth.createSession();
     const newHash = auth.hashPassword('a different strong password');
-    fs.writeFileSync(path.join(directory, '.veymux/auth.json'), JSON.stringify({ version: 1, passwordHash: newHash }));
+    writeStoredFixture(path.join(directory, '.veymux/auth.json'),{ version: 1, passwordHash: newHash });
     expect(auth.isSessionValid(session.token)).toBe(false);
   });
 
@@ -145,7 +146,7 @@ describe('30-day sliding login', () => {
     expect(cookie).toHaveBeenCalledWith(auth.AUTH_COOKIE, session.token, expect.objectContaining({
       httpOnly: true, maxAge: 30 * DAY, path: '/',
     }));
-    const persisted = JSON.parse(fs.readFileSync(path.join(directory, '.veymux/auth-sessions.json'), 'utf8'));
+    const persisted = readStoredFixture(path.join(directory, '.veymux/auth-sessions.json'));
     expect(persisted.sessions[0].expiresAt).toBe(visitedAt + 30 * DAY);
     expect(next).toHaveBeenCalledOnce();
   });
@@ -165,13 +166,13 @@ describe('30-day sliding login', () => {
   it('upgrades a still-valid 12-hour session on its next visit', async () => {
     const session = auth.createSession();
     const file = path.join(directory, '.veymux/auth-sessions.json');
-    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const saved = readStoredFixture(file);
     saved.sessions[0].expiresAt = session.createdAt + 12 * 60 * 60_000;
-    fs.writeFileSync(file, JSON.stringify(saved));
+    writeStoredFixture(file,saved);
     vi.resetModules();
     const restarted = await import('./authProtection.js');
     expect(restarted.isSessionValid(session.token, true)).toBe(true);
-    expect(JSON.parse(fs.readFileSync(file, 'utf8')).sessions[0].expiresAt).toBeGreaterThanOrEqual(session.createdAt + 30 * DAY);
+    expect(readStoredFixture(file).sessions[0].expiresAt).toBeGreaterThanOrEqual(session.createdAt + 30 * DAY);
   });
 });
 

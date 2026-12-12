@@ -1,5 +1,4 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
+import { readSqliteValue, writeSqliteValue } from './sqliteValue.js';
 import { canDismissTmuxRecoveryOperation } from './tmuxRecoveryDismissal.js';
 import { randomUUID } from 'node:crypto';
 
@@ -154,7 +153,7 @@ export class TmuxRecoveryOperationStore {
     if (this.loaded) return;
     this.loaded = true;
     try {
-      const parsed = JSON.parse(await fs.readFile(this.filePath, 'utf8')) as PersistedState;
+      const parsed = readSqliteValue<PersistedState>(this.filePath) ?? this.state;
       if (parsed.version !== 1 || !Array.isArray(parsed.operations)) throw new Error('Invalid tmux recovery operation state');
       this.state = parsed;
     } catch (error) {
@@ -429,12 +428,9 @@ export class TmuxRecoveryOperationStore {
   private emit(): void { for (const listener of this.listeners) { try { listener(); } catch { /* observer failure is isolated */ } } }
 
   private persist(): Promise<void> {
-    const snapshot = JSON.stringify(this.state, null, 2);
+    const snapshot = structuredClone(this.state);
     const write = this.writeChain.then(async () => {
-      await fs.mkdir(path.dirname(this.filePath), { recursive: true });
-      const tempPath = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
-      await fs.writeFile(tempPath, snapshot, { mode: 0o600 });
-      await fs.rename(tempPath, this.filePath);
+      writeSqliteValue(this.filePath, snapshot);
     });
     this.writeChain = write.catch(error => { this.onError(error); });
     return write;

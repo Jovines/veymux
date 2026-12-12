@@ -6,6 +6,7 @@ import type { AgentIdentity, TerminalSessionState, TerminalMode } from '../termi
 import { getCachedAgentIdentity, getCachedShellTitle, useTerminalStore } from './useTerminalStore';
 
 export interface SessionDirectoryRecord extends SessionDisplaySource {
+  viewMode?: 'terminal' | 'chat' | null;
   collectionRunId?: string | null;
   sessionId: string; backendSessionId?: string | null; lastActivity: number; agent?: AgentIdentity | null;
 }
@@ -30,19 +31,44 @@ export const setSessionShellNames = (names: readonly string[]) => useSessionDire
 export function sessionOption(record: SessionDirectoryRecord, live?: Partial<TerminalSessionState>, shellNames: ReadonlySet<string> = DEFAULT_SESSION_DISPLAY_SHELL_NAMES): SessionOption {
   // A stale stream belonging to a previous backend cannot rename a restored session.
   const matches = live && (!record.backendSessionId || !live.terminalSessionId || record.backendSessionId === live.terminalSessionId);
-  const source = { ...record,
-    shellTitle: record.shellTitle ?? (!live || matches ? getCachedShellTitle(record.sessionId) : null),
-    agent: record.agent ?? (!live || matches ? getCachedAgentIdentity(record.sessionId) : null),
-    ...(matches ? { activeProgram: live.activeProgram ?? record.activeProgram, cwd: live.cwd ?? record.cwd,
-      shellTitle: live.shellTitle ?? record.shellTitle ?? getCachedShellTitle(record.sessionId), promptState: live.promptState ?? record.promptState,
-      agent: live.agent ?? record.agent ?? getCachedAgentIdentity(record.sessionId) } : {}) };
+  const canUseCache = !live || matches;
+  const shellTitle = (matches ? live.shellTitle : undefined) ?? record.shellTitle ?? (canUseCache ? getCachedShellTitle(record.sessionId) : null);
+  const agent = (matches ? live.agent : undefined) ?? record.agent ?? (canUseCache ? getCachedAgentIdentity(record.sessionId) : null);
+  const source = {
+    ...record,
+    shellTitle,
+    agent,
+    ...(matches ? {
+      activeProgram: live.activeProgram ?? record.activeProgram,
+      cwd: live.cwd ?? record.cwd,
+      promptState: live.promptState ?? record.promptState,
+    } : {}),
+  };
   return { sessionId: record.sessionId, mode: record.mode ?? null, collectionRunId: record.collectionRunId ?? null, ...getSessionPresentation(source, shellNames), cwd: source.cwd ?? null,
     agent: source.agent ?? null, lastActivity: record.lastActivity };
 }
+let cachedSnapshotRecords: SessionDirectoryRecord[] | null = null;
+let cachedSnapshotShellNames: ReadonlySet<string> | null = null;
+let cachedSnapshotSessions: Map<string, TerminalSessionState> | null = null;
+let cachedSnapshotResult: SessionOption[] | null = null;
+
 export function getSessionDirectorySnapshot(): SessionOption[] {
   const live = useTerminalStore.getState().sessions;
   const { records, shellNames } = useSessionDirectoryStore.getState();
-  return records.map(record => sessionOption(record, live.get(record.sessionId), shellNames));
+  if (
+    cachedSnapshotResult !== null &&
+    cachedSnapshotRecords === records &&
+    cachedSnapshotShellNames === shellNames &&
+    cachedSnapshotSessions === live
+  ) {
+    return cachedSnapshotResult;
+  }
+  const result = records.map(record => sessionOption(record, live.get(record.sessionId), shellNames));
+  cachedSnapshotRecords = records;
+  cachedSnapshotShellNames = shellNames;
+  cachedSnapshotSessions = live;
+  cachedSnapshotResult = result;
+  return result;
 }
 /** The same reconciled sessions and live title hints used by the main session list. */
 export function useSessionDirectory(): SessionOption[] {

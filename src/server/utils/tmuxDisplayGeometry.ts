@@ -1,4 +1,4 @@
-import type { TerminalClientAttachment } from './terminalClientAttachment.js';
+import type { AttachedPty, TerminalClientAttachment } from './terminalClientAttachment.js';
 import { claimTmuxSize } from './tmuxSizeOwnership.js';
 import { readTmuxObserverSize, retainTmuxObserverSize } from './tmuxObserverSize.js';
 
@@ -11,6 +11,7 @@ type Observer = Size & { ptyProcess: { pid?: number; resize(cols: number, rows: 
  */
 export class TmuxDisplayGeometry {
   private current: Size;
+  private measured: boolean;
 
   constructor(
     private readonly observer: Observer,
@@ -18,10 +19,34 @@ export class TmuxDisplayGeometry {
     private readonly sessionName: string,
     private readonly displayPids: () => ReadonlySet<number>,
     private readonly initialSize?: Size,
-  ) { this.current = { cols: initialSize?.cols ?? observer.cols, rows: initialSize?.rows ?? observer.rows }; }
+  ) {
+    this.current = { cols: initialSize?.cols ?? observer.cols, rows: initialSize?.rows ?? observer.rows };
+    this.measured = Boolean(initialSize);
+  }
 
   get size(): Size { return { cols: this.current.cols, rows: this.current.rows }; }
+  get attachSize(): Size | undefined { return this.measured ? { ...this.current } : undefined; }
   readServerSize(): Promise<Size> { return readTmuxObserverSize(this.run, this.sessionName); }
+
+  async attach(
+    createDisplay: (cols?: number, rows?: number) => Promise<AttachedPty>,
+  ): Promise<{ display: AttachedPty; cols: number; rows: number; changed: boolean }> {
+    const requested = this.attachSize;
+    const before = await this.readServerSize();
+    const display = requested
+      ? await createDisplay(requested.cols, requested.rows)
+      : await createDisplay();
+    const after = requested ? await this.readServerSize() : before;
+    this.observer.cols = after.cols;
+    this.observer.rows = after.rows;
+    this.current = after;
+    return {
+      display,
+      cols: after.cols,
+      rows: after.rows,
+      changed: after.cols !== before.cols || after.rows !== before.rows,
+    };
+  }
 
   async prepareAttach(size: Size, supportsOwnership: boolean): Promise<void> {
     // Control-mode displays share the session connection. Its open operation
@@ -48,18 +73,21 @@ export class TmuxDisplayGeometry {
     const serverMatches = server.cols === size.cols && server.rows === size.rows;
     if (this.observer.ptyProcess.resizeAsync) {
       if (!serverMatches) await this.observer.ptyProcess.resizeAsync(size.cols, size.rows);
-      this.observer.cols = size.cols; this.observer.rows = size.rows; this.current = size;
-      return { ok: true, ...size, redraw: false, changed: !serverMatches };
+      const actual = serverMatches ? size : await this.readServerSize();
+      this.observer.cols = actual.cols; this.observer.rows = actual.rows;
+      this.current = actual; this.measured = true;
+      return { ok: true, ...actual, redraw: false, changed: actual.cols !== server.cols || actual.rows !== server.rows };
     }
     if (same && serverMatches) {
       retainTmuxObserverSize(this.observer, size.cols, size.rows);
+      this.measured = true;
       return { ok: true, ...this.size, redraw: false, changed: false };
     }
     if (supportsOwnership && !serverMatches) await claimTmuxSize(this.run, this.sessionName, display.pid, this.displayPids());
     const ok = same ? display.attached : display.resize(size.cols, size.rows);
     if (!ok) return { ok: false, ...this.size, redraw: false, changed: false };
     retainTmuxObserverSize(this.observer, size.cols, size.rows);
-    this.current = size;
+    this.current = size; this.measured = true;
     return { ok: true, ...this.size, redraw: false, changed: !serverMatches };
   }
 }

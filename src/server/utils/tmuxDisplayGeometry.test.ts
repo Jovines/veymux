@@ -64,3 +64,49 @@ it('does not retain failed or invalid display resizes as real geometry', async (
   expect(await f.geometry.resize(f.display, { cols: NaN, rows: 45 }, false)).toMatchObject({ ok: false });
   expect(f.observer.ptyProcess.resize).not.toHaveBeenCalled();
 });
+
+it('updates observer and reports change when attaching a measured control display', async () => {
+  const observer = { cols: 146, rows: 43, ptyProcess: { pid: 1, resize: vi.fn(), resizeAsync: vi.fn(async () => {}) } };
+  let server = { cols: 146, rows: 43 };
+  const run = vi.fn(async () => `${server.cols} ${server.rows} off`);
+  const geometry = new TmuxDisplayGeometry(observer, run, 'work', () => new Set(), { cols: 57, rows: 38 });
+  const fakeDisplay = { pid: 1, onData: vi.fn(), onExit: vi.fn(), write: vi.fn(), resize: vi.fn(), kill: vi.fn() };
+  const createDisplay = vi.fn(async (cols?: number, rows?: number) => {
+    if (cols && rows) server = { cols, rows };
+    return fakeDisplay;
+  });
+  const result = await geometry.attach(createDisplay);
+  expect(createDisplay).toHaveBeenCalledExactlyOnceWith(57, 38);
+  expect(result).toMatchObject({ cols: 57, rows: 38, changed: true });
+  expect(observer).toMatchObject({ cols: 57, rows: 38 });
+});
+
+it('attaches an unmeasured viewer passively without resizing tmux from stale observer geometry', async () => {
+  const observer = { cols: 57, rows: 38, ptyProcess: { pid: 1, resize: vi.fn(), resizeAsync: vi.fn(async () => {}) } };
+  let server = { cols: 146, rows: 43 };
+  const run = vi.fn(async () => `${server.cols} ${server.rows} off`);
+  const geometry = new TmuxDisplayGeometry(observer, run, 'work', () => new Set(), undefined);
+  const fakeDisplay = { pid: 1, onData: vi.fn(), onExit: vi.fn(), write: vi.fn(), resize: vi.fn(), kill: vi.fn() };
+  const createDisplay = vi.fn(async (cols?: number, rows?: number) => {
+    if (cols && rows) server = { cols, rows };
+    return fakeDisplay;
+  });
+  const result = await geometry.attach(createDisplay);
+  expect(createDisplay).toHaveBeenCalledExactlyOnceWith();
+  expect(result).toMatchObject({ cols: 146, rows: 43, changed: false });
+  expect(server).toEqual({ cols: 146, rows: 43 });
+  expect(observer).toMatchObject({ cols: 146, rows: 43 });
+});
+
+it('uses the post-resize server dimensions for control-mode resizes and marks geometry measured', async () => {
+  const observer = { cols: 57, rows: 38, ptyProcess: { pid: 1, resize: vi.fn(), resizeAsync: vi.fn(async (cols: number, rows: number) => { server = { cols, rows }; }) } };
+  let server = { cols: 57, rows: 38 };
+  const run = vi.fn(async () => `${server.cols} ${server.rows} off`);
+  const display = { pid: 1, attached: true, resize: vi.fn(() => true) } as unknown as TerminalClientAttachment;
+  const geometry = new TmuxDisplayGeometry(observer, run, 'work', () => new Set(), undefined);
+  expect(geometry.attachSize).toBeUndefined();
+  const result = await geometry.resize(display, { cols: 146, rows: 43 }, true);
+  expect(result).toEqual({ ok: true, cols: 146, rows: 43, redraw: false, changed: true });
+  expect(observer).toMatchObject({ cols: 146, rows: 43 });
+  expect(geometry.attachSize).toEqual({ cols: 146, rows: 43 });
+});

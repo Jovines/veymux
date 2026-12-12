@@ -24,7 +24,7 @@ it.skipIf(!supported)('bounds real display clients through churn, shutdown and a
     await run('set-option', '-t', 'task', 'status', 'off');
     const pane = await run('list-panes', '-t', 'task', '-F', '#{pane_pid}');
     const size = await run('display-message', '-p', '-t', 'task', '#{window_width} #{window_height}');
-    const display = (owner: TmuxClientReaper) => async (cols: number, rows: number) => {
+    const display = (owner: TmuxClientReaper) => async (_cols: number, _rows: number) => {
       const child = owner.trackPty(await TmuxControlTerminal.create('tmux', '=task', ['-L', socket]));
       displays.push(child); return child;
     };

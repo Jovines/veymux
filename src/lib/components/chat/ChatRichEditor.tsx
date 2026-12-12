@@ -1,7 +1,8 @@
-import { useLayoutEffect, useRef, type ClipboardEvent, type KeyboardEvent, type RefObject } from 'react';
-import { chatAttachmentKind, type ChatAttachment, type ChatMention } from './chatComposerContent';
+import { useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type RefObject } from 'react';
+import { chatAttachmentKind, type ChatAttachment, type ChatMention, type ChatQuote } from './chatComposerContent';
 import { useChatAttachmentPreview } from './useChatAttachmentPreview';
-import { chatInlineParts, chatInlineLabel, chatInlineTitle, chatInlineTokenClass, chatInlineTokenTitleClass } from './ChatInlineContent';
+import { ChatQuotePreview } from './ChatQuotePreview';
+import { chatInlineParts, chatInlineLabel, chatInlineTitle, chatInlineTooltip, chatInlineTokenClass, chatInlineTokenTitleClass } from './ChatInlineContent';
 
 function isBlock(node: Node): boolean { return node instanceof HTMLElement && (node.tagName === 'DIV' || node.tagName === 'P'); }
 function serializeChildren(parent: Node, editorRoot = false): string {
@@ -76,9 +77,11 @@ export function setChatEditorCaret(node: HTMLElement, offset: number): void {
   selection.removeAllRanges(); selection.addRange(range);
 }
 
-export function ChatRichEditor({ input, value, files, mentions, placeholder, readOnly = false, masked = false,
+const noQuotes: ChatQuote[] = [];
+
+export function ChatRichEditor({ input, value, files, mentions, quotes = noQuotes, placeholder, readOnly = false, masked = false,
   label, onInput, onKeyDown, onPaste, onFocus, onTokenRemove }: {
-  input: RefObject<HTMLDivElement>; value: string; files: ChatAttachment[]; mentions: ChatMention[];
+  input: RefObject<HTMLDivElement>; value: string; files: ChatAttachment[]; mentions: ChatMention[]; quotes?: ChatQuote[];
   placeholder: string; label: string; readOnly?: boolean; masked?: boolean;
   onInput: (text: string, start: number, end: number) => void;
   onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
@@ -86,6 +89,7 @@ export function ChatRichEditor({ input, value, files, mentions, placeholder, rea
   onFocus: () => void; onTokenRemove: (token: string) => void;
 }) {
   const { onPreview, preview } = useChatAttachmentPreview(files);
+  const [previewQuote, setPreviewQuote] = useState<ChatQuote | null>(null);
   const lastSelection = useRef<number | null>(null);
   const deleteInlineAtCaret = (backward: boolean) => {
     const node = input.current;
@@ -93,7 +97,7 @@ export function ChatRichEditor({ input, value, files, mentions, placeholder, rea
     const point = readChatEditor(node);
     if (point.start !== point.end) return false;
     let start = 0;
-    for (const part of chatInlineParts(point.text, files, mentions)) {
+    for (const part of chatInlineParts(point.text, files, mentions, quotes)) {
       const end = start + part.text.length;
       // Uploads insert a single space for continued typing. Consume that
       // separator with the chip instead of letting the browser jump over it.
@@ -129,33 +133,44 @@ export function ChatRichEditor({ input, value, files, mentions, placeholder, rea
   });
   useLayoutEffect(() => {
     const node = input.current; if (!node) return;
-    const desired = chatInlineParts(value, files, mentions);
-    const hasExpectedChips = desired.filter(part => part.file || part.member).every(part => {
+    const desired = chatInlineParts(value, files, mentions, quotes);
+    const hasExpectedChips = desired.filter(part => part.file || part.member || part.quote).every(part => {
       const chip = [...node.querySelectorAll<HTMLElement>('[data-chat-inline-token]')].find(chip => chip.dataset.chatInlineToken === part.token);
-      return chip && !!chip.dataset.chatMediaPreview === !!(part.file && onPreview);
+      if (!chip) return false;
+      if (part.file) return !!chip.dataset.chatMediaPreview === !!onPreview;
+      if (part.quote) return chip.dataset.chatInlineKind === 'quote' && chip.dataset.chatQuotePreview === 'true';
+      return true;
     });
     if (readChatEditor(node).text === value && hasExpectedChips) return;
     node.replaceChildren();
     for (const part of desired) {
-      if (part.file || part.member) {
+      if (part.file || part.member || part.quote) {
         const token = part.token!, kind = part.file ? chatAttachmentKind(part.file) : undefined;
-        const label = chatInlineLabel(part);
+        const label = chatInlineLabel(part), tooltip = chatInlineTooltip(part);
         const chip = document.createElement('span'); chip.contentEditable = 'false'; chip.dataset.chatInlineToken = token;
-        chip.dataset.chatInlineKind = part.file ? 'attachment' : 'mention'; chip.setAttribute('role', 'group');
-        chip.setAttribute('aria-label', part.file ? `附件 ${label}` : `提及 ${label}`);
+        chip.dataset.chatInlineKind = part.quote ? 'quote' : part.file ? 'attachment' : 'mention'; chip.setAttribute('role', 'group');
+        chip.setAttribute('aria-label', part.quote ? `引用 ${label}` : part.file ? `附件 ${label}` : `提及 ${label}`);
         chip.className = chatInlineTokenClass;
-        const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); icon.setAttribute('aria-hidden', 'true'); icon.setAttribute('viewBox', '0 0 24 24'); icon.setAttribute('width', '13'); icon.setAttribute('height', '13'); icon.setAttribute('class', 'shrink-0'); icon.innerHTML = part.file?.context?.kind === 'directory' ? '<path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>' : part.file?.context?.kind === 'code' ? '<path d="m8 8-4 4 4 4m8-8 4 4-4 4m-3-11-2 22"/>' : kind === '图片' ? '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>' : kind === '视频' ? '<path d="m22 8-6 4 6 4V8Z"/><rect width="14" height="12" x="2" y="6" rx="2"/>' : '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v6h6M8 13h8M8 17h8"/>'; icon.setAttribute('fill', 'none'); icon.setAttribute('stroke', 'currentColor'); icon.setAttribute('stroke-width', '2'); icon.setAttribute('stroke-linecap', 'round'); icon.setAttribute('stroke-linejoin', 'round'); chip.append(icon);
-        const title = document.createElement('span'); title.className = chatInlineTokenTitleClass; title.textContent = chatInlineTitle(part); title.title = label; chip.append(title);
+        const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); icon.setAttribute('aria-hidden', 'true'); icon.setAttribute('viewBox', '0 0 24 24'); icon.setAttribute('width', '13'); icon.setAttribute('height', '13'); icon.setAttribute('class', 'shrink-0'); icon.innerHTML = part.quote ? '<path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/>' : part.file?.context?.kind === 'directory' ? '<path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>' : part.file?.context?.kind === 'code' ? '<path d="m8 8-4 4 4 4m8-8 4 4-4 4m-3-11-2 22"/>' : kind === '图片' ? '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>' : kind === '视频' ? '<path d="m22 8-6 4 6 4V8Z"/><rect width="14" height="12" x="2" y="6" rx="2"/>' : '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v6h6M8 13h8M8 17h8"/>'; icon.setAttribute('fill', 'none'); icon.setAttribute('stroke', 'currentColor'); icon.setAttribute('stroke-width', '2'); icon.setAttribute('stroke-linecap', 'round'); icon.setAttribute('stroke-linejoin', 'round'); chip.append(icon);
+        const title = document.createElement('span'); title.className = chatInlineTokenTitleClass; title.textContent = chatInlineTitle(part); title.title = tooltip; chip.append(title);
         if (part.file && onPreview) {
           chip.dataset.chatMediaPreview = 'true';
           const open = document.createElement('button'); open.type = 'button';
-          open.setAttribute('aria-label', `预览${kind} ${part.file!.name}`); open.title = label;
+          open.setAttribute('aria-label', `预览${kind} ${part.file!.name}`); open.title = tooltip;
           open.className = 'inline-flex min-w-0 items-center gap-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
           open.onpointerdown = event => event.preventDefault();
           open.onclick = event => { event.stopPropagation(); onPreview(part.file!); };
           open.append(icon, title); chip.append(open);
+        } else if (part.quote) {
+          chip.dataset.chatQuotePreview = 'true';
+          const open = document.createElement('button'); open.type = 'button';
+          open.setAttribute('aria-label', `预览引用 ${part.quote.reference}`); open.title = tooltip;
+          open.className = 'inline-flex min-w-0 items-center gap-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+          open.onpointerdown = event => event.preventDefault();
+          open.onclick = event => { event.stopPropagation(); setPreviewQuote(part.quote!); };
+          open.append(icon, title); chip.append(open);
         }
-        if (!readOnly) { const remove = document.createElement('button'); remove.type = 'button'; remove.setAttribute('aria-label', `移除${part.file ? '附件' : '提及'} ${part.file?.name || part.member!.name}`); remove.className = 'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-surface-elevated'; remove.onpointerdown = event => event.preventDefault(); remove.onclick = () => onTokenRemove(token); remove.innerHTML = '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m18 6-12 12M6 6l12 12"/></svg>'; chip.append(remove); }
+        if (!readOnly) { const remove = document.createElement('button'); remove.type = 'button'; remove.setAttribute('aria-label', `移除${part.quote ? '引用' : part.file ? '附件' : '提及'} ${part.quote?.reference || part.file?.name || part.member!.name}`); remove.className = 'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-surface-elevated'; remove.onpointerdown = event => event.preventDefault(); remove.onclick = () => onTokenRemove(token); remove.innerHTML = '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m18 6-12 12M6 6l12 12"/></svg>'; chip.append(remove); }
         node.append(chip);
       } else {
         const lines = part.text.split('\n');
@@ -170,7 +185,7 @@ export function ChatRichEditor({ input, value, files, mentions, placeholder, rea
     // Range after send may reopen the OS keyboard while focus never changed.
     if (!value) lastSelection.current = null;
     else if (lastSelection.current !== null && document.activeElement === node) { setChatEditorCaret(node, lastSelection.current); lastSelection.current = null; }
-  }, [input, value, files, mentions, readOnly, onTokenRemove, onPreview]);
+  }, [input, value, files, mentions, quotes, readOnly, onTokenRemove, onPreview]);
   return <><div ref={input} role="textbox" aria-multiline="true" aria-label={label} aria-readonly={readOnly || undefined} aria-hidden={masked || undefined} tabIndex={readOnly ? 0 : undefined}
     contentEditable={!readOnly} suppressContentEditableWarning spellCheck="true" data-placeholder={placeholder}
     className="session-chat-input session-chat-rich-editor col-start-1 row-start-1 block w-full min-w-0 self-stretch overflow-y-auto break-words bg-transparent px-1 py-2 text-base leading-7 outline-none"
@@ -203,5 +218,5 @@ export function ChatRichEditor({ input, value, files, mentions, placeholder, rea
       event.preventDefault();
       const point = readChatEditor(event.currentTarget), next = `${value.slice(0, point.start)}\n${value.slice(point.end)}`;
       onInput(next, point.start + 1, point.start + 1);
-    }} />{preview}</>;
+    }} />{preview}{previewQuote && <ChatQuotePreview quote={previewQuote} close={() => setPreviewQuote(null)} />}</>;
 }

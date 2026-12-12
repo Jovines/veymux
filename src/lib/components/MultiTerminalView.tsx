@@ -417,14 +417,6 @@ function pickCwdById(sessions: Map<string, { cwd: string | null }>): Map<string,
   return map;
 }
 
-function cwdMapEqual(a: Map<string, string | null>, b: Map<string, string | null>): boolean {
-  if (a.size !== b.size) return false;
-  for (const [id, value] of b) {
-    if (a.get(id) !== value) return false;
-  }
-  return true;
-}
-
 function generateTmuxSessionName(seed?: string): string {
   const normalizedSeed = (seed || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 12);
   if (normalizedSeed) {
@@ -640,9 +632,18 @@ export const MultiTerminalView: React.FC<MultiTerminalViewProps> = ({
     () => pickCwdById(useTerminalStore.getState().sessions),
   );
   useEffect(() => {
-    return useTerminalStore.subscribe((state) => {
-      const next = pickCwdById(state.sessions);
-      setCwdById((current) => (cwdMapEqual(current, next) ? current : next));
+    return useTerminalStore.subscribe((state, prevState) => {
+      if (state.sessions === prevState.sessions) return;
+      setCwdById((current) => {
+        if (current.size === state.sessions.size) {
+          let changed = false;
+          for (const [id, session] of state.sessions) {
+            if (current.get(id) !== (session.cwd ?? null)) { changed = true; break; }
+          }
+          if (!changed) return current;
+        }
+        return pickCwdById(state.sessions);
+      });
     });
   }, []);
 
@@ -902,26 +903,45 @@ export const MultiTerminalView: React.FC<MultiTerminalViewProps> = ({
 
   useEffect(() => {
     if (isMobileLayout || visibleSessionIds.size === 0) return;
-    // Desktop retains visited terminals and warms two nearby slides.
+    // Desktop retains a bounded LRU window of recently visited terminals and
+    // warms immediate adjacent slides, staying well under browser WebGL limits
+    // while keeping active/adjacent/pending-startup sessions pinned.
+    const DESKTOP_MAX_RETAINED_VIEWPORTS = 8;
     const idsToMount = new Set(visibleSessionIds);
     const activeSlideIndex = workspaceSlides.findIndex((slide) => (
       slide.sessions.some((session) => visibleSessionIds.has(session.id))
     ));
-    for (let offset = -2; offset <= 2; offset += 1) {
+    for (let offset = -1; offset <= 1; offset += 1) {
       if (offset === 0) continue;
       workspaceSlides[activeSlideIndex + offset]?.sessions.forEach((session) => idsToMount.add(session.id));
     }
+    const pinned = new Set<string>(idsToMount);
+    for (const id of pendingStartupSessionIds) pinned.add(id);
+
     setDeferredViewportSessionIds((current) => {
-      let changed = false;
       const next = new Set(current);
+      // Touch newly active/adjacent sessions so they move to the MRU tail.
       for (const sessionId of idsToMount) {
-        if (next.has(sessionId)) continue;
+        if (next.has(sessionId)) next.delete(sessionId);
         next.add(sessionId);
-        changed = true;
       }
-      return changed ? next : current;
+      const limit = Math.max(DESKTOP_MAX_RETAINED_VIEWPORTS, pinned.size);
+      if (next.size > limit) {
+        for (const candidate of next) {
+          if (next.size <= limit) break;
+          if (!pinned.has(candidate)) next.delete(candidate);
+        }
+      }
+      if (next.size === current.size) {
+        let same = true;
+        for (const id of next) {
+          if (!current.has(id)) { same = false; break; }
+        }
+        if (same) return current;
+      }
+      return next;
     });
-  }, [isMobileLayout, visibleSessionIds, workspaceSlides]);
+  }, [isMobileLayout, visibleSessionIds, workspaceSlides, pendingStartupSessionIds]);
 
   const settledViewportSessionIds = useSettledViewportWindow(retainedViewportSessionIds);
 
@@ -2429,6 +2449,9 @@ export const MultiTerminalView: React.FC<MultiTerminalViewProps> = ({
           initialSlide={Math.max(0, activeSessionIndex)}
           speed={SWIPE_ANIMATION_SPEED_MS}
           slidesPerView={1}
+          // Terminal slides opt into a bounded layer window in CSS. Chat
+          // composers must stay in the slide's normal 2D paint order.
+          maxBackfaceHiddenSlides={0}
           resistanceRatio={0.82}
           threshold={8}
           longSwipesRatio={0.2}

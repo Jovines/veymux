@@ -1,5 +1,6 @@
+import { storedFixtureText, storedFixturePath } from '../../../tests/helpers/storedState.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { InvitationStore } from './invitations.js';
@@ -90,8 +91,8 @@ describe('single-use device invitations', () => {
     const invitation = f.store.create('admin', { scope: { kind: 'sessions', sessionIds: ['one'] }, actions: ['session.view'], label: '工作手机', expiresAt: 900000 });
     expect(invitation.code).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(invitation.expiresAt).toBe(601000);
-    expect(readFileSync(f.filePath, 'utf8')).not.toContain(invitation.code);
-    expect(statSync(f.filePath).mode & 0o777).toBe(0o600);
+    expect(storedFixtureText(f.filePath)).not.toContain(invitation.code);
+    expect(statSync(storedFixturePath(f.filePath)).mode & 0o777).toBe(0o600);
     expect(f.store.consume(invitation.code, 'real-phone', issuer => issuer === 'admin')).toEqual({ subjectId: 'real-phone', scope: { kind: 'sessions', sessionIds: ['one'] }, actions: ['session.view'], canDelegate: false, expiresAt: 900000 });
     expect(f.store.subjectLabels()).toEqual({ 'real-phone': '工作手机' });
     expect(() => f.reload().consume(invitation.code, 'other-phone', () => true)).toThrow('INVITATION_USED');

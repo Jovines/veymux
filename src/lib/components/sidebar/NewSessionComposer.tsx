@@ -9,7 +9,7 @@ import { AgentBrandAvatar } from '../AgentIndicators';
 import { DirectoryPickerDialog } from './DirectoryPickerDialog';
 import { useKeyboardLayer } from '../../hooks/useKeyboardLayer';
 import { AgentCommandPicker } from '../AgentCommandPicker';
-import { LEGACY_COMMANDS_KEY, readLegacyLaunchCommands, rememberAgentCommand, useAgentCommandPresets } from '../../terminal/launchCommands';
+import { LEGACY_COMMANDS_KEY, readLegacyLaunchCommands, rememberAgentCommand, resolveAgentLaunchCommand, useAgentCommandPresets } from '../../terminal/launchCommands';
 
 const COMMANDS_STORAGE_KEY = LEGACY_COMMANDS_KEY;
 const SAVED_COMMAND_PREFIX = '__saved_command__:';
@@ -84,17 +84,18 @@ export function NewSessionComposer({
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saved' | 'error'>('idle');
   const commandKey = customCommandSelected ? '__custom__' : launchAgent?.slug ?? '__terminal__';
   const defaultCommand = launchAgent?.command ?? '';
-  const agentCommands = useAgentCommandPresets(launchAgent?.slug ?? '', defaultCommand);
+  const yoloCommand = launchAgent?.yoloCommand;
+  const agentCommands = useAgentCommandPresets(launchAgent?.slug ?? '', defaultCommand, yoloCommand);
   const launchCommand = customCommandSelected
     ? launchCommands.__custom__ ?? launchCommands.__terminal__ ?? ''
-    : launchAgent ? agentCommands.presets.find(preset => preset.id === agentCommands.selectedId)?.command ?? defaultCommand : '';
+    : launchAgent ? resolveAgentLaunchCommand(agentCommands, defaultCommand, yoloCommand) : '';
 
   const saveCommand = () => {
     const command = launchCommand.trim() || defaultCommand;
     if (customCommandSelected && !command) return;
     try {
       if (launchAgent && !customCommandSelected) {
-        rememberAgentCommand(launchAgent.slug, defaultCommand, command);
+        rememberAgentCommand(launchAgent.slug, defaultCommand, command, yoloCommand);
         setSaveStatus('saved');
         return;
       }

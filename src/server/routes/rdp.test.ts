@@ -1,6 +1,7 @@
+import { storedFixtureText } from '../../../tests/helpers/storedState.js';
 import { createServer, type Socket } from 'node:net';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
@@ -211,8 +212,8 @@ describe('RDP over the authenticated encrypted transport', () => {
     expect(await f.api('PUT', preferences)).toMatchObject({ status: 200 });
     expect(await f.api('POST', { profile: preferences.local, password: f.start.password }, '/credentials/save')).toMatchObject({ status: 200, body: { saved: true } });
     expect((await f.api('GET') as { body: { credentialKeys: string[] } }).body.credentialKeys).toHaveLength(1);
-    expect(readFileSync(f.settingsFile, 'utf8')).not.toContain(f.start.password);
-    expect(readFileSync(f.credentialStore.file, 'utf8')).not.toContain(f.start.password);
+    expect(storedFixtureText(f.settingsFile)).not.toContain(f.start.password);
+    expect(storedFixtureText(f.credentialStore.file)).not.toContain(f.start.password);
     expect(await f.api('POST', { profile: { ...preferences.local, host: '192.168.1.99' } }, '/credentials/use')).toMatchObject({ status: 400 });
     expect(await f.api('POST', { profile: preferences.local }, '/credentials/use')).toMatchObject({ status: 200, body: { password: f.start.password } });
     await f.open(); f.send({ ...f.start, ignoreCert: true }); await f.take('rdp', 'ws-data');
@@ -253,10 +254,10 @@ describe('RDP over the authenticated encrypted transport', () => {
     preferences.target = 'remote'; preferences.remote = { ...preferences.remote, host: '192.168.1.20', port: '3390', username: 'test-user', ignoreCert: true };
     expect(await f.api('PUT', preferences)).toMatchObject({ status: 200 });
     expect(await f.api('GET')).toMatchObject({ status: 200, body: { configured: true, preferences } });
-    expect(JSON.parse(readFileSync(f.settingsFile, 'utf8')).computerControl).toEqual(preferences);
+    expect(JSON.parse(storedFixtureText(f.settingsFile)).computerControl).toEqual(preferences);
     expect(f.wire.every(chunk => !chunk.includes('test-user') && !chunk.includes('192.168.1.20'))).toBe(true);
     expect(await f.api('PUT', { ...preferences, password: 'must-not-be-stored' })).toMatchObject({ status: 400 });
-    expect(readFileSync(f.settingsFile, 'utf8')).not.toContain('must-not-be-stored');
+    expect(storedFixtureText(f.settingsFile)).not.toContain('must-not-be-stored');
   });
   it('denies connection preferences to a view-only service grant', async () => {
     const f = await fixture('direct', false); expect(await f.api('GET')).toMatchObject({ error: 'API_NOT_ALLOWED' });

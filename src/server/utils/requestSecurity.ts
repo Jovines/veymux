@@ -53,6 +53,7 @@ export function getAllowedHosts(): Set<string> {
 export function isAllowedHost(hostHeader: string | undefined): boolean {
   const host = stripPort(hostHeader);
   if (!host) return false;
+  if (LOOPBACK_HOSTS.has(host)) return true;
   return getAllowedHosts().has(host);
 }
 

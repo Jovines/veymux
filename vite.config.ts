@@ -83,7 +83,6 @@ export default defineConfig({
           'index.html',
           'assets/app-*.js',
           'assets/react-*.js',
-          'assets/dnd-*.js',
           'assets/terminal-*.js',
           'assets/index-*.css',
           'icons/agents/*.svg',
@@ -181,7 +180,6 @@ export default defineConfig({
         manualChunks: {
           react: ['react', 'react-dom'],
           terminal: ['@xterm/xterm', '@xterm/addon-fit'],
-          dnd: ['@dnd-kit/core', '@dnd-kit/sortable', '@dnd-kit/utilities'],
         },
       },
     },

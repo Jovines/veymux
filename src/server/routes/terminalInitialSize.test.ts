@@ -62,6 +62,7 @@ it('retains the window throughout refresh and presents the measured grid without
     const session = { mode: 'tmux', tmuxSessionName: 'task', ptyProcess: metadata, cols: 60, rows: 20, cwd: os.tmpdir() };
     const redraw = vi.fn(redrawTmuxClient);
     const claimSize = vi.fn(claimTmuxSize);
+    const broadcastJsonWs = vi.fn();
     const openDisplay = metadata.createDisplay.bind(metadata);
     const getDisplay = vi.spyOn(metadata, 'createDisplay');
     let io = Promise.resolve<unknown>(undefined);
@@ -79,7 +80,7 @@ it('retains the window throughout refresh and presents the measured grid without
       getCachedTmuxLayout: async () => null, getActiveProgramFromTmuxLayout: () => null,
       getPersistedActiveProgramForBackend: () => null, subscribeTerminalSampling: () => () => {},
       syncClientCountToTmux() {}, updateGlobalBindingForBackendSession: () => false, persistAndBroadcastGlobalState() {},
-      removeClientFlowPaused() {}, broadcastClientState() {}, getErrorMessage: String, broadcastJsonWs() {},
+      removeClientFlowPaused() {}, broadcastClientState() {}, getErrorMessage: String, broadcastJsonWs,
       enqueueTmuxIo: (_session: unknown, operation: () => Promise<unknown>) => { const next = io.then(operation); io = next.catch(() => {}); return next; },
     });
     vm.runInContext(ts.transpileModule(handler, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
@@ -129,12 +130,33 @@ it('retains the window throughout refresh and presents the measured grid without
     await present(resized, 140, 45);
     expect(redraw).not.toHaveBeenCalled();
 
-    // An offscreen retained terminal must not overwrite the fallback size.
+    // An offscreen retained terminal must not overwrite the fallback size,
+    // even if a measured client connected without sending a separate resize.
+    broadcastJsonWs.mockClear();
+    const mobile = await connect('mobile', 57, 38);
+    await present(mobile, 57, 38);
+    expect(session).toMatchObject({ cols: 57, rows: 38 });
+    expect(broadcastJsonWs).toHaveBeenCalledWith(
+      'backend',
+      { type: 'pty-size', cols: 57, rows: 38, source: 'ws-attach:mobile' },
+      'mobile',
+    );
+    broadcastJsonWs.mockClear();
+    await resized.message({ type: 'resize', cols: 140, rows: 45, seq: 3 });
+    expect(await windowSize()).toBe('140x45');
+    expect(broadcastJsonWs).toHaveBeenCalledWith(
+      'backend',
+      { type: 'pty-size', cols: 140, rows: 45, source: 'ws-resize:desktop-resized-refresh' },
+      'desktop-resized-refresh',
+    );
+    mobile.close();
+    broadcastJsonWs.mockClear();
     const passive = new Socket(); sockets.push(passive);
     context.handleTerminalWebSocket(passive, 'backend', 'retained-offscreen', { independentTmux: true, flowControl: true });
     await vi.waitFor(() => expect(passive.frames.some(frame => frame.type === 'connected')).toBe(true));
     expect(await windowSize()).toBe('140x45');
     expect(session).toMatchObject({ cols: 140, rows: 45 });
+    expect(broadcastJsonWs).not.toHaveBeenCalled();
     passive.close(); resized.close(); await onlyObserver();
 
     const beforeBackground = processes.length;

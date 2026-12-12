@@ -1,3 +1,4 @@
+import { spySqliteCommits } from '../../../tests/helpers/sqliteCommits.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -138,7 +139,7 @@ describe('authoritative collaboration membership HTTP API', () => {
     };
     expect(await move(source.updatedAt - 1)).toBe(409);
     expect(store.getGroup(source.id)).toEqual(source); expect(store.getGroup(target.id)).toEqual(target);
-    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk unavailable'); });
+    const rename = spySqliteCommits().mockImplementationOnce(() => { throw new Error('disk unavailable'); });
     expect(await move()).toBe(500);
     expect(store.getGroup(source.id)).toEqual(source); expect(store.getGroup(target.id)).toEqual(target);
     rename.mockRestore();
@@ -157,7 +158,7 @@ describe('authoritative collaboration membership HTTP API', () => {
         body: JSON.stringify({ group, expectedUpdatedAt: original.updatedAt }) });
       return { status: response.status, body: await response.json() };
     };
-    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk unavailable'); });
+    const rename = spySqliteCommits().mockImplementationOnce(() => { throw new Error('disk unavailable'); });
     expect((await promote()).status).toBe(400);
     expect(store.list()).toEqual([original]);
     expect(store.listMessages(original.id)).toEqual(sent);

@@ -10,6 +10,7 @@ import express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import { connect } from '../../lib/federation/secureClient.js';
 import { RelaySocket } from '../../lib/federation/relaySocket.js';
+import { MAX_TRANSFER_WINDOW } from './transferWindow.js';
 import { createFederationRuntime } from './runtime.js';
 import { createIdentity } from './secureProtocol.js';
 import { RelayRouter, RelayClient } from './relay.js';
@@ -97,7 +98,7 @@ it.each(['direct', 'relay'] as const)('pipelines uploads/downloads over real WSS
   cleanups.push(() => client.close());
   const times: Record<string, number> = {};
   for (const window of [1, 8]) {
-    if (window === 8) expect(await client.request({ type: 'permissions' })).toMatchObject({ httpWindow: 8 });
+    if (window === 8) expect(await client.request({ type: 'permissions' })).toMatchObject({ httpWindow: MAX_TRANSFER_WINDOW });
     let start = performance.now();
     const response = await client.fetch('/api/terminal/fs/upload', { method: 'POST', body: bytes });
     expect((await response.json()).digest).toBe(digest);

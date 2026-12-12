@@ -3,12 +3,10 @@ import { SqliteDocumentStore } from '../utils/sqliteDocumentStore.js';
 import { mergeStatements, parseMessage } from '@openuidev/lang-core';
 import { plainCollaborationSnapshot } from './collaborationText.js';
 import { validateLaunchProfiles, type CollaborationLaunchProfile, type CollaborationLaunchSettings } from './collaborationLaunchProfiles.js';
-import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
 import { directLocalId, directRemoteAddress } from './collaborationDirectProtocol.js';
 import { hasUnconfirmedTerminalWrite } from './collaborationProtocol.js';
-import { JsonStorageBudget, type JsonStorageOptions } from '../utils/jsonStorageBudget.js';
+import { type JsonStorageOptions } from '../utils/jsonStorageBudget.js';
 import { chatPresentation, chatReplyFormatError, validChatUIValues, type ChatUIState } from '../shared/chatPresentation.js';
 import { COLLAB_NAME_FORBIDDEN, COLLAB_LIMITS, CollaborationError, STATUS_RANK, canonicalShortId, drawCollaborationId, newCollaborationId, resolveIdPrefix, validateExtras, type IdResolution, type MessageExtras, type MessageFragment, type TransportDiagnostic } from './collaborationProtocol.js';
 
@@ -185,6 +183,9 @@ export class CollaborationStore {
   private lastTransportCheckpointAt = Date.now();
   onMessageQueued?: () => void;
   private changeListeners = new Set<() => void>();
+  private changeSeq = 0;
+  private frozenMessages = new WeakSet<object>();
+  get version(): number { return this.changeSeq; }
   private runtimeGuards = new Set<(id: string) => void>();
   registerRuntimeGuard(guard: (id: string) => void): () => void { this.runtimeGuards.add(guard); return () => { this.runtimeGuards.delete(guard); }; }
   subscribe(listener: () => void): () => void { this.changeListeners.add(listener); return () => { this.changeListeners.delete(listener); }; }
@@ -203,13 +204,12 @@ export class CollaborationStore {
       last_peer_sync_at: Date.now(), activity_source: 'remote_terminal_output' });
   }
   private document: CollaborationDocument = { version: 2, groups: [], messages: [], terminalHistoryComplete: true, localGroupRequestsComplete: true, sessionChatAttentionBaseline: [] };
-  private persistedDocument = JSON.stringify(this.document);
+  private readonly initialDocument = structuredClone(this.document);
   private historyAvailable = true;
   private groupCreationAvailable = true;
   private groupRenamesAvailable = true;
   private groupArchivesAvailable = true;
-  private storage: JsonStorageBudget;
-  private database?: SqliteDocumentStore;
+  private database: SqliteDocumentStore;
   private dirtyTransportIds = new Set<string>();
   private lastSqliteMaintenanceAt = Date.now();
   private committedMessageIds = new Set<string>();
@@ -258,18 +258,16 @@ export class CollaborationStore {
   /** `drawId` is the random source behind newCollaborationId. It is a
    *  constructor seam so tests can force a collision and prove the guard
    *  below actually skips it; production always uses the CSPRNG default. */
-  constructor(private readonly filePath: string, private readonly drawId: () => string = drawCollaborationId,
+  constructor(filePath: string, private readonly drawId: () => string = drawCollaborationId,
     options: JsonStorageOptions & { historyBytes?: number } = {}) {
-    this.storage = new JsonStorageBudget(filePath, 'collaboration-messages', 'VEYMUX_MESSAGE_STORAGE_MAX_BYTES', 512 * 1024 * 1024,
-      () => new CollaborationError('MESSAGE_STORAGE_FULL', '消息新增内容达到容量预算；待投递消息、投递确认和消费水位保留，请消费已有消息或调整 VEYMUX_MESSAGE_STORAGE_MAX_BYTES', 503), options);
-    if (options.backend === 'sqlite') this.database = new SqliteDocumentStore(filePath, 'collaboration-messages', 'VEYMUX_MESSAGE_STORAGE_MAX_BYTES', 512 * 1024 * 1024,
+    this.database = new SqliteDocumentStore(filePath, 'collaboration-messages', 'VEYMUX_MESSAGE_STORAGE_MAX_BYTES', 512 * 1024 * 1024,
       () => new CollaborationError('MESSAGE_STORAGE_FULL', '消息新增内容达到容量预算；已有投递确认仍可保存', 503), { ...options, immutableMessagePayloads: true, immutableSections: ['transport','idempotency','localGroupRequests','localGroupRenames','localGroupArchives','sessionChatViewed'] },
       value => { const doc = value as Partial<CollaborationDocument>; if (!doc || doc.version !== undefined && ![1, 2].includes(doc.version) || !Array.isArray(doc.groups) || doc.messages !== undefined && !Array.isArray(doc.messages)) throw new Error('Invalid legacy collaboration document'); });
     this.historyBytes = options.historyBytes ?? Number(process.env.VEYMUX_MESSAGE_HISTORY_BYTES ?? 64 * 1024 * 1024);
     if (!Number.isSafeInteger(this.historyBytes) || this.historyBytes < 1) throw new CollaborationError('INVALID_STORAGE_CONFIG', 'VEYMUX_MESSAGE_HISTORY_BYTES must be a positive safe integer');
     let initializeChatAttention = false;
     try {
-      const parsed = this.database ? this.database.read<Partial<CollaborationDocument>>() ?? this.document : JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<CollaborationDocument>;
+      const parsed = this.database.read<Partial<CollaborationDocument>>() ?? this.document;
       const validMarkers = (value: unknown, validate: (entry: unknown) => boolean) => value === undefined
         || (value !== null && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every(validate));
       this.historyAvailable = parsed.version === 2 && Array.isArray(parsed.messages)
@@ -352,14 +350,14 @@ export class CollaborationStore {
       this.document.sessionChatAttentionBaseline = this.document.messages.filter(message => chatIds.has(message.groupId)
         && message.toPrincipalId && !chatPresentation(message.content, message.metadata).ui?.streaming).map(message => message.id);
     }
-    if (!this.database) this.persistedDocument = JSON.stringify(this.document);
+
     this.committedMessageIds = new Set(this.document.messages.map(message => message.id));
     this.committedPendingIds = new Set(this.document.messages.filter(message => message.status === 'pending').map(message => message.id));
     // Persist before serving any indices so an idle restart cannot move the
     // baseline forward and swallow replies received since the first migration.
     if (initializeChatAttention) this.persist(true);
   }
-  storageStatus() { return { ...(this.database?.status() ?? this.storage.status()), history_target_bytes: this.historyBytes }; }
+  storageStatus() { return { ...(this.database.status()), history_target_bytes: this.historyBytes }; }
 
   list(): CollaborationGroup[] {
     return this.document.groups.filter((group) => !group.deleted && !group.sessionChatSessionId).sort((a, b) => b.updatedAt - a.updatedAt);
@@ -449,7 +447,7 @@ export class CollaborationStore {
       if (!current || current.deleted || current.federated) throw new CollaborationError('GROUP_CREATE_TARGET_UNAVAILABLE', 'Original local group was deleted or changed; this key cannot create a replacement', 409);
       // A previous directory-fsync failure may have committed the key without
       // confirming durability. Reconfirm the current group+key before ACK.
-      this.persistLocalGroup();
+      this.persistLocalGroup(true);
       return structuredClone(previous.group);
     }
     if (Object.keys(this.document.localGroupRequests ?? {}).length >= 2000) throw new CollaborationError('GROUP_CREATE_LIMIT', 'Administrator group creation journal has reached its 2000-record limit', 409);
@@ -465,29 +463,9 @@ export class CollaborationStore {
 
   close(): void { this.database?.close(); }
 
-  private persistLocalGroup(): void {
-    if (this.database) { this.persist(true); return; }
-    const proposed = this.document;
-    try {
-      if (!this.storage.status().commit_unconfirmed) { this.persist(true); return; }
-      const serialized = JSON.stringify(proposed);
-      this.storage.reconfirm(serialized);
-      this.persistedDocument = serialized;
-      this.committedMessageIds = new Set(proposed.messages.map(message => message.id));
-      this.committedPendingIds = new Set(proposed.messages.filter(message => message.status === 'pending').map(message => message.id));
-      for (const listener of this.changeListeners) { try { listener(); } catch { /* A durable receipt can be replayed again. */ } }
-    } catch (error) {
-      // Keep a post-rename request visible for idempotent retry, but never
-      // report success or admit another write before its durability is confirmed.
-      this.document = JSON.parse(this.persistedDocument) as CollaborationDocument;
-      try {
-        const serialized = JSON.stringify(proposed);
-        if (fs.readFileSync(this.filePath, 'utf8') === serialized) {
-          this.document = proposed; this.persistedDocument = serialized;
-        }
-      } catch { /* Retain the normal rollback when the replacement is not proven. */ }
-      throw error;
-    }
+  private persistLocalGroup(replay = false): void {
+    if (replay && this.database.status().commit_unconfirmed) { this.database.reconfirm(); return; }
+    this.persist(true);
   }
 
   /** Exact local lookup; no prefix/name resolution or private group configuration. */
@@ -520,7 +498,7 @@ export class CollaborationStore {
       const target = this.getGroup(id);
       if (!target || target.deleted || target.federated) throw new CollaborationError('GROUP_ARCHIVE_TARGET_UNAVAILABLE', 'Original local archive target is unavailable; no replacement is created', 409);
       const group = this.getLocalGroupMetadata(id);
-      this.persistLocalGroup();
+      this.persistLocalGroup(true);
       return { group, applied: { ...previous.applied }, replayed: true };
     }
     const current = this.getLocalGroupMetadata(id);
@@ -556,7 +534,7 @@ export class CollaborationStore {
       const target = this.getGroup(id);
       if (!target || target.deleted || target.federated) throw new CollaborationError('GROUP_RENAME_TARGET_UNAVAILABLE', 'Original local rename target is unavailable; no replacement is created', 409);
       const group = this.getLocalGroupMetadata(id);
-      this.persistLocalGroup();
+      this.persistLocalGroup(true);
       return { group, applied: { ...previous.applied }, replayed: true };
     }
     const current = this.getLocalGroupMetadata(id);
@@ -1239,25 +1217,25 @@ export class CollaborationStore {
     if (!this.getMessage(id) || (this.document.transport?.[id]?.checked_at ?? 0) > diagnostic.checked_at) return;
     const previous = this.document.transport?.[id];
     if (!durable && stableJson(previous) === stableJson(diagnostic)) return;
-    (this.document.transport ??= {})[id] = this.database ? structuredClone(diagnostic) : diagnostic;
-    if (this.database) this.dirtyTransportIds.add(id);
+    (this.document.transport ??= {})[id] = structuredClone(diagnostic);
+    this.dirtyTransportIds.add(id);
     if (durable || this.transportFactsChanged(previous, diagnostic) || this.transportCheckpointDue()) this.persistTransport(durable);
   }
 
   private persistTransport(durable = false): void {
     const elapsed = Date.now() - this.lastSqliteMaintenanceAt;
-    if (!this.database || elapsed < 0 || elapsed >= 60_000) { this.persist(durable); return; }
+    if (elapsed < 0 || elapsed >= 60_000) { this.persist(durable); return; }
     const entries = Object.fromEntries([...this.dirtyTransportIds].flatMap(id => {
       const diagnostic = this.document.transport?.[id];
       if (!diagnostic) return [];
       freezeJsonPayload(diagnostic); return [[id,diagnostic]];
     }));
     try {
-      if (!this.database.patchObject('transport',entries)) { this.persist(durable); return; }
+      if (!this.database.patchObject('transport',entries,durable)) { this.persist(durable); return; }
       this.dirtyTransportIds.clear(); this.lastTransportCheckpointAt = Date.now();
       for (const listener of this.changeListeners) { try { listener(); } catch { /* Durable sources can retry. */ } }
     } catch (error) {
-      this.document = this.database.read<CollaborationDocument>() ?? JSON.parse(this.persistedDocument) as CollaborationDocument;
+      this.document = this.database.read<CollaborationDocument>() ?? structuredClone(this.initialDocument);
       this.messageIndex = undefined; this.dirtyTransportIds.clear(); throw error;
     }
   }
@@ -1289,8 +1267,8 @@ export class CollaborationStore {
         ...previous, ...patch, attempt_count: previous?.attempt_count ?? 0 };
       if (JSON.stringify(previous) === JSON.stringify(next)) continue;
       factsChanged ||= this.transportFactsChanged(previous, next);
-      (this.document.transport ??= {})[message.id] = this.database ? structuredClone(next) : next;
-      if (this.database) this.dirtyTransportIds.add(message.id);
+      (this.document.transport ??= {})[message.id] = structuredClone(next);
+      this.dirtyTransportIds.add(message.id);
       changed = true;
     }
     if (changed && (factsChanged || this.transportCheckpointDue())) this.persistTransport();
@@ -1451,7 +1429,7 @@ export class CollaborationStore {
     return { message_id: fragment.message_id, received, total: state.total, complete: received === state.total };
   }
 
-  private persist(durable = false, contentGrowth = false): void {
+  private persist(_durable = false, contentGrowth = false): void {
     this.messageIndex = undefined;
     const now = Date.now();
     try {
@@ -1463,8 +1441,12 @@ export class CollaborationStore {
     }
     const history = this.document.messages.filter((message) => message.status !== 'pending' && !protectedIds.has(message.id)).slice(-MAX_MESSAGES);
     const retained = new Set(history.map((message) => message.id));
-    if (this.database) {
-      for (const message of this.document.messages) for (const value of Object.values(message)) freezeJsonPayload(value);
+    {
+      for (const message of this.document.messages) {
+        if (this.frozenMessages.has(message)) continue;
+        for (const value of Object.values(message)) freezeJsonPayload(value);
+        this.frozenMessages.add(message);
+      }
       for (const map of [this.document.transport,this.document.idempotency,this.document.localGroupRequests,this.document.localGroupRenames,this.document.localGroupArchives,this.document.sessionChatViewed]) {
         for (const value of Object.values(map ?? {})) freezeJsonPayload(value);
       }
@@ -1490,38 +1472,19 @@ export class CollaborationStore {
       if (!chatIds.has(id)) delete this.document.sessionChatViewed![id];
       else this.document.sessionChatViewed![id] = ids.filter(messageId => messageIds.has(messageId));
     }
-    if (this.database) {
+    {
       const newMessage = this.document.messages.some(message => !this.committedMessageIds.has(message.id));
       this.database.write(this.document, !newMessage && !contentGrowth);
       this.dirtyTransportIds.clear(); this.lastSqliteMaintenanceAt = Date.now();
       this.lastTransportCheckpointAt = Date.now();
       this.committedMessageIds = new Set(this.document.messages.map(message => message.id));
       this.committedPendingIds = new Set(this.document.messages.filter(message => message.status === 'pending').map(message => message.id));
+      this.changeSeq++;
       for (const listener of this.changeListeners) { try { listener(); } catch { /* Durable sources can retry reconciliation. */ } }
       return;
     }
-    const temporaryPath = `${this.filePath}.${process.pid}.tmp`;
-      fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      const serialized = JSON.stringify(this.document);
-      const newMessage = this.document.messages.some(message => !this.committedMessageIds.has(message.id));
-      this.storage.admit(serialized, !newMessage && !contentGrowth);
-      // Enqueue success must survive a crash before a delivery worker runs.
-      durable ||= newMessage || contentGrowth;
-      const descriptor = fs.openSync(temporaryPath, 'w', 0o600);
-      try { fs.writeFileSync(descriptor, serialized); if (durable) fs.fsyncSync(descriptor); } finally { fs.closeSync(descriptor); }
-      fs.renameSync(temporaryPath, this.filePath);
-      if (durable) {
-        const directory = fs.openSync(path.dirname(this.filePath), 'r');
-        try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
-      }
-      this.persistedDocument = serialized; this.storage.committed(serialized);
-      this.lastTransportCheckpointAt = Date.now();
-      this.committedMessageIds = new Set(this.document.messages.map(message => message.id));
-      this.committedPendingIds = new Set(this.document.messages.filter(message => message.status === 'pending').map(message => message.id));
-      for (const listener of this.changeListeners) { try { listener(); } catch { /* Journal retries from durable source records. */ } }
     } catch (error) {
-      if (this.database) this.document = this.database.read<CollaborationDocument>() ?? JSON.parse(this.persistedDocument) as CollaborationDocument;
-      else { this.storage.failed(); this.document = JSON.parse(this.persistedDocument) as CollaborationDocument; }
+      this.document = this.database.read<CollaborationDocument>() ?? structuredClone(this.initialDocument);
       this.messageIndex = undefined; this.dirtyTransportIds.clear(); throw error;
     }
   }

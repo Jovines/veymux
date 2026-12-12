@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, promises as fsPromises } from 'node:fs';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
@@ -28,6 +28,25 @@ function readProcess(pid: number): TmuxClientProcess | null {
         command: readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ').trim() };
     }
     return parseTmuxProcessList(execFileSync('ps', ['-p', String(pid), '-o', psFields], { encoding: 'utf8', timeout: 1000, env: { ...process.env, LC_ALL: 'C' } }))[0] ?? null;
+  } catch { return null; }
+}
+
+async function readProcessAsync(pid: number): Promise<TmuxClientProcess | null> {
+  try {
+    if (process.platform === 'linux') {
+      const [raw, status, cmdline] = await Promise.all([
+        fsPromises.readFile(`/proc/${pid}/stat`, 'utf8'),
+        fsPromises.readFile(`/proc/${pid}/status`, 'utf8'),
+        fsPromises.readFile(`/proc/${pid}/cmdline`, 'utf8'),
+      ]);
+      const stat = raw.slice(raw.lastIndexOf(')') + 2).split(' ');
+      const uid = /^Uid:\s+(\d+)/m.exec(status);
+      if (stat[0] === 'Z' || !uid) return null;
+      return { pid, parentPid: Number(stat[1]), uid: Number(uid[1]), started: stat[19],
+        command: cmdline.replace(/\0/g, ' ').trim() };
+    }
+    const { stdout } = await exec('ps', ['-p', String(pid), '-o', psFields], { encoding: 'utf8', timeout: 1000, env: { ...process.env, LC_ALL: 'C' } });
+    return parseTmuxProcessList(stdout)[0] ?? null;
   } catch { return null; }
 }
 
@@ -60,6 +79,7 @@ export function isLegacyTmuxClient(command: string, targets: ReadonlySet<string>
 interface OwnedClient {
   pid: number;
   identity: TmuxClientProcess | null;
+  identityReady?: Promise<TmuxClientProcess | null>;
   finish(): void;
   done: Promise<void>;
   stopping: boolean;
@@ -80,6 +100,7 @@ export class TmuxClientReaper {
   private readonly clients = new Map<object, OwnedClient>();
   private readonly retired = new WeakSet<object>();
   private readonly read: (pid: number) => TmuxClientProcess | null;
+  private readonly useAsyncRead: boolean;
   private readonly signal: (pid: number, signal: NodeJS.Signals) => void;
   private readonly graceMs: number;
   private closing = false;
@@ -87,6 +108,7 @@ export class TmuxClientReaper {
   private sweeping?: Promise<number>;
   constructor(options: ReaperOptions = {}) {
     this.read = options.read ?? readProcess;
+    this.useAsyncRead = !options.read;
     this.signal = options.signal ?? ((pid, signal) => { process.kill(pid, signal); });
     this.graceMs = options.graceMs ?? 750;
   }
@@ -108,21 +130,34 @@ export class TmuxClientReaper {
     return child;
   }
 
-  private track(key: object, pid: number, identity = this.read(pid)): OwnedClient {
+  private track(key: object, pid: number, identity?: TmuxClientProcess | null): OwnedClient {
     let resolve!: () => void;
-    const entry: OwnedClient = { pid, identity, stopping: false, done: new Promise<void>(done => { resolve = done; }),
+    const entry: OwnedClient = { pid, identity: identity ?? null, stopping: false, done: new Promise<void>(done => { resolve = done; }),
       finish: () => {
         if (entry.timer) clearTimeout(entry.timer);
         this.clients.delete(key); this.retired.add(key); resolve();
       } };
+    if (identity === undefined) {
+      if (this.useAsyncRead) {
+        entry.identityReady = readProcessAsync(pid).then((resolved) => {
+          entry.identity = resolved;
+          return resolved;
+        });
+      } else {
+        entry.identity = this.read(pid);
+      }
+    }
     this.clients.set(key, entry);
     return entry;
   }
 
-  private matches(entry: OwnedClient): boolean {
-    const current = this.read(entry.pid), expected = entry.identity;
+  private matchesIdentity(current: TmuxClientProcess | null, expected: TmuxClientProcess | null): boolean {
     return !!current && !!expected && current.uid === expected.uid && current.started === expected.started
       && current.parentPid === expected.parentPid;
+  }
+
+  private matches(entry: OwnedClient): boolean {
+    return this.matchesIdentity(this.read(entry.pid), entry.identity);
   }
 
   private send(entry: OwnedClient, signal: NodeJS.Signals): void {
@@ -131,13 +166,28 @@ export class TmuxClientReaper {
     }
   }
 
+  private sendAsync(entry: OwnedClient, signal: NodeJS.Signals): void {
+    if (!this.useAsyncRead) {
+      this.send(entry, signal);
+      return;
+    }
+    void (async () => {
+      const expected = entry.identity ?? (entry.identityReady ? await entry.identityReady : null);
+      if (!expected) return;
+      const current = await readProcessAsync(entry.pid);
+      if (this.matchesIdentity(current, expected)) {
+        try { this.signal(entry.pid, signal); } catch { /* Already exited. */ }
+      }
+    })();
+  }
+
   stop(child: { kill(): unknown }): void {
     const entry = this.clients.get(child);
     if (!entry) { if (!this.retired.has(child)) child.kill(); return; }
     if (entry.stopping) return;
     entry.stopping = true;
-    this.send(entry, 'SIGTERM');
-    entry.timer = setTimeout(() => { this.send(entry, 'SIGKILL'); entry.finish(); }, this.graceMs);
+    this.sendAsync(entry, 'SIGTERM');
+    entry.timer = setTimeout(() => { this.sendAsync(entry, 'SIGKILL'); entry.finish(); }, this.graceMs);
     entry.timer.unref();
   }
 
@@ -156,6 +206,16 @@ export class TmuxClientReaper {
     for (const entry of this.clients.values()) { this.send(entry, 'SIGKILL'); entry.finish(); }
   }
 
+  private isOrphanParent(parentPid: number, uid: number | undefined): boolean {
+    if (parentPid === 1) return true;
+    if (process.platform !== 'linux' || uid === undefined) return false;
+    const parent = this.read(parentPid);
+    return !!parent
+      && parent.parentPid === 1
+      && parent.uid === uid
+      && /(?:^|\/)systemd\s+--user(?:\s|$)/.test(parent.command);
+  }
+
   async sweepLegacy(targets: ReadonlySet<string>, snapshot?: TmuxClientProcess[], serverArgs: readonly string[] = []): Promise<number> {
     if (this.closing || process.platform === 'win32' || process.pid === 1) return 0;
     if (this.sweeping) return this.sweeping;
@@ -163,11 +223,12 @@ export class TmuxClientReaper {
       const processes = snapshot ?? parseTmuxProcessList((await exec('ps', ['-axo', psFields],
         { timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } })).stdout);
       let count = 0;
+      const uid = process.getuid?.();
       for (const candidate of processes) {
         if (this.closing) break;
-        if (candidate.parentPid !== 1 || candidate.uid !== process.getuid?.() || !isLegacyTmuxClient(candidate.command, targets, serverArgs)) continue;
+        if (candidate.uid !== uid || !this.isOrphanParent(candidate.parentPid, uid) || !isLegacyTmuxClient(candidate.command, targets, serverArgs)) continue;
         const current = this.read(candidate.pid);
-        if (!current || current.parentPid !== 1 || current.uid !== candidate.uid || current.command !== candidate.command) continue;
+        if (!current || !this.isOrphanParent(current.parentPid, uid) || current.uid !== candidate.uid || current.command !== candidate.command) continue;
         const child = { kill() {} };
         this.track(child, current.pid, current);
         this.stop(child); count++;

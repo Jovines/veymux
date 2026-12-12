@@ -8,6 +8,7 @@ import type { Swiper as SwiperInstance } from 'swiper';
 import 'swiper/css';
 import '../../../index.css';
 import { SessionChatView } from './SessionChatView';
+import { FreeSplitLayout } from '../FreeSplitLayout';
 import { SESSION_NO_SWIPE, SESSION_SWIPER_FOCUSABLE_ELEMENTS } from './sessionSwipe';
 import { clearChatSnapshots } from './chatSnapshot';
 import { composeChatDraft } from './chatComposerContent';
@@ -33,8 +34,8 @@ async function mount(messages: object[] = [], agent?: { displayName: string; slu
   const host = document.createElement('div'); host.style.height = '100dvh'; document.body.append(host);
   function App() {
     const [index, setIndex] = useState(0);
-    return <Swiper onSwiper={value => { swiper = value; }} onSlideChange={value => setIndex(value.activeIndex)} speed={180} touchStartPreventDefault={false} noSwipingSelector={SESSION_NO_SWIPE} focusableElements={SESSION_SWIPER_FOCUSABLE_ELEMENTS} className="terminal-session-swiper session-chat-swiper h-full">
-      <SwiperSlide><SessionChatView sessionId="browser-composer" active={index === 0} onTerminal={() => {}} /></SwiperSlide>
+    return <Swiper onSwiper={value => { swiper = value; }} onSlideChange={value => setIndex(value.activeIndex)} speed={180} maxBackfaceHiddenSlides={0} touchStartPreventDefault={false} noSwipingSelector={SESSION_NO_SWIPE} focusableElements={SESSION_SWIPER_FOCUSABLE_ELEMENTS} className="terminal-session-swiper session-chat-swiper h-full">
+      <SwiperSlide><FreeSplitLayout layoutId="composer-page" panes={[{ id: 'browser-composer', content: <SessionChatView sessionId="browser-composer" active={index === 0} onTerminal={() => {}} /> }]} /></SwiperSlide>
       <SwiperSlide><div>第二个 Session</div></SwiperSlide>
     </Swiper>;
   }
@@ -80,8 +81,16 @@ it.each([390, 1280])('keeps the composer in the slide paint order through a part
     // Production slides contain positioned surfaces at different local levels.
     // A 2D pager must flatten them before compositing adjacent slide layers.
     expect(getComputedStyle(swiper!.wrapperEl).transformStyle).toBe('flat');
-    for (const offset of [-20, -90, -180, -90, 0]) {
-      swiper!.wrapperEl.style.transitionDuration = '0ms'; swiper!.setTranslate(offset); await frame();
+    expect(swiper!.el.classList.contains('swiper-backface-hidden')).toBe(false);
+    for (const slide of swiper!.slides) {
+      expect(getComputedStyle(slide).transform).toBe('none');
+      expect(getComputedStyle(slide).backfaceVisibility).toBe('visible');
+    }
+    for (const offset of [-20, -90, -220, -90, 0]) {
+      swiper!.slideTo(Math.abs(offset) > swiper!.width / 2 ? 1 : 0, 0);
+      swiper!.wrapperEl.style.transitionDuration = '0ms';
+      swiper!.setTranslate(offset); await frame();
+      for (const slide of swiper!.slides) expect(getComputedStyle(slide).transform).toBe('none');
       const rect = composer.getBoundingClientRect();
       expect(rect.left).toBeCloseTo(before.left + offset, 0);
       expect(rect.top).toBe(before.top);

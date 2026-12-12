@@ -1031,20 +1031,14 @@ div.swiper {
    waste substantial GPU memory for users with many sessions. Scope this to the
    main terminal swiper so file/diff swipers keep their existing behavior. */
 @media (max-width: 768px) {
-  .terminal-session-swiper > .swiper-wrapper {
+  .terminal-session-swiper:not(.session-chat-swiper) > .swiper-wrapper {
     will-change: transform;
     transform-style: preserve-3d;
   }
 
-  .terminal-session-swiper.session-chat-swiper > .swiper-wrapper {
-    /* Chat has positioned surfaces at different local levels. Flatten them
-       into each slide's 2D paint order before compositing the moving slides. */
-    transform-style: flat;
-  }
-
-  .terminal-session-swiper > .swiper-wrapper > .swiper-slide-active,
-  .terminal-session-swiper > .swiper-wrapper > .swiper-slide-prev,
-  .terminal-session-swiper > .swiper-wrapper > .swiper-slide-next {
+  .terminal-session-swiper:not(.session-chat-swiper) > .swiper-wrapper > .swiper-slide-active,
+  .terminal-session-swiper:not(.session-chat-swiper) > .swiper-wrapper > .swiper-slide-prev,
+  .terminal-session-swiper:not(.session-chat-swiper) > .swiper-wrapper > .swiper-slide-next {
     -webkit-backface-visibility: hidden;
     backface-visibility: hidden;
     transform: translate3d(0, 0, 0);

@@ -1,3 +1,4 @@
+import { readStoredFixture, writeStoredFixture } from '../../../tests/helpers/storedState.js';
 // @vitest-environment node
 import fs from 'node:fs';
 import os from 'node:os';
@@ -55,10 +56,10 @@ it('yields between full observation rounds even with notifications during an in-
 
 it('batches only already-zero dormant runtime observations and keeps explicit get fresh', async () => {
   const f = await fixture(); f.sessions.close();
-  const doc = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  const doc = readStoredFixture(f.file);
   doc.sessions = Array.from({ length: 100 }, (_, index) => ({ ...f.created, session_id: `dormant-${index}`,
     state: index % 2 ? 'closed' : 'released', runtime_present: false, terminal_binding: null }));
-  fs.writeFileSync(f.file, JSON.stringify(doc));
+  writeStoredFixture(f.file,doc);
   const batch = vi.fn(async (records: readonly IntegrationSession[]) => new Map(records.map(record => [record.session_id, false])));
   const individual = vi.fn(async () => false);
   const sessions = new IntegrationSessions(f.file, { ...f.api, runtimePresent: individual, runtimePresenceBatch: batch }); close.push(() => sessions.close());
@@ -72,9 +73,9 @@ it('batches only already-zero dormant runtime observations and keeps explicit ge
 
 it('rejects a stale batch after a record changes while the fresh presence query is pending', async () => {
   const f = await fixture(); f.sessions.close();
-  const doc = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  const doc = readStoredFixture(f.file);
   doc.sessions = [{ ...f.created, state: 'closed', runtime_present: false, terminal_binding: null }];
-  fs.writeFileSync(f.file, JSON.stringify(doc));
+  writeStoredFixture(f.file,doc);
   let finish!: (value: Map<string, boolean>) => void;
   const batch = vi.fn(() => new Promise<Map<string, boolean>>(resolve => { finish = resolve; }));
   const individual = vi.fn(async () => false);

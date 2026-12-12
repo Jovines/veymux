@@ -4,7 +4,7 @@ import { commands, page } from 'vitest/browser';
 import '../../../index.css';
 import { SessionChatView } from './SessionChatView';
 import { clearChatSnapshots } from './chatSnapshot';
-import { parseChatContent } from './chatReferences';
+import { parseChatDraft } from './chatComposerContent';
 import type { ChatMessage } from './chatMessages';
 
 declare module 'vitest/browser' {
@@ -47,22 +47,24 @@ for (const width of [390, 1280]) for (const version of [1, 2] as const) {
     expect(getComputedStyle(text).getPropertyValue('-webkit-touch-callout')).not.toBe('none');
     expect(getComputedStyle(page.getByRole('cell', { name: '轻量方案' }).element()).userSelect).toBe('text');
     const selector = '[data-chat-message="rich-quote"] [data-chat-rich-content]';
+    await page.getByRole('textbox', { name: '给Codex的消息' }).fill('请解释所选内容 ');
     await commands.selectRichText(selector, 'selection target');
     await expect.element(page.getByRole('button', { name: '引用选中内容', exact: true })).toBeVisible();
     expect(window.getSelection()?.toString()).toBe('selection target');
     await page.getByRole('button', { name: '引用选中内容', exact: true }).click();
-    await expect.element(page.getByRole('button', { name: '移除消息引用' })).toBeVisible();
-    await page.getByRole('textbox', { name: '给Codex的消息' }).fill('请解释所选内容');
+    await expect.element(page.getByRole('button', { name: '移除引用 引用1' })).toBeVisible();
     await page.getByRole('button', { name: '发送消息' }).click();
     await expect.poll(() => posts.length).toBe(1);
-    expect(parseChatContent(posts[0])).toMatchObject({ text: '请解释所选内容', reference: { author: 'Codex', text: 'selection target' } });
+    const parsed = parseChatDraft(posts[0]);
+    expect(parsed.text).toBe('请解释所选内容 【引用1】');
+    expect(parsed.quotes).toMatchObject([{ reference: '引用1', author: 'Codex', text: 'selection target' }]);
     expect(posts[0]).not.toContain(message.content);
 
     await commands.selectRichText(selector, '轻量方案');
     await page.getByRole('button', { name: '引用选中内容', exact: true }).click();
-    await expect.element(page.getByRole('button', { name: '移除消息引用' })).toBeVisible();
-    expect(document.querySelector('.session-chat-composer blockquote')?.textContent).toContain('轻量方案');
-    await page.getByRole('button', { name: '移除消息引用' }).click();
+    await expect.element(page.getByRole('button', { name: '移除引用 引用2' })).toBeVisible();
+    expect(page.getByRole('button', { name: '预览引用 引用2' }).element().textContent).toContain('轻量方案');
+    await page.getByRole('button', { name: '移除引用 引用2' }).click();
     const field = version === 2 ? page.getByPlaceholder('补充备注', { exact: true }) : page.getByRole('textbox', { name: '补充备注' });
     await field.fill('保留表单交互');
     await expect.element(field).toHaveValue('保留表单交互');

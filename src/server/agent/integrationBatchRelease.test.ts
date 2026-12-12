@@ -1,3 +1,4 @@
+import { writeStoredFixture, readStoredFixture } from '../../../tests/helpers/storedState.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,7 +12,7 @@ async function makeRuntime() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'veymux-release-batch-'));
   directories.push(directory);
   const groupsFile = path.join(directory, 'groups.json');
-  await fs.writeFile(groupsFile, JSON.stringify({ version: 2, groups: [{ id: 'g1', name: 'test', sessionIds: [], createdAt: 1, updatedAt: 1 }], messages: [], terminalHistoryComplete: true, localGroupRequestsComplete: true }));
+  await writeStoredFixture(groupsFile,{ version: 2, groups: [{ id: 'g1', name: 'test', sessionIds: [], createdAt: 1, updatedAt: 1 }], messages: [], terminalHistoryComplete: true, localGroupRequestsComplete: true });
   const messages = new CollaborationStore(groupsFile);
   const adapter = { subscribe: () => () => {}, create: async () => {}, restore: async () => {}, inspect: async () => ({ exists: true, running: true, shell: false, agentSlug: 'codex', nativeId: 'native' }) } as any;
   const runtime = new IntegrationRuntime({ directory, socketPath: path.join(directory, 'integration.sock'), messages,
@@ -36,6 +37,6 @@ it('durably batches principal-owned releases, replays the same key, and rejects 
   expect(replay.replayed).toBe(true);
   expect(replay.operation.id).toBe(first.operation.id);
   await expect(create(principal, ['s3'], 'release-key')).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
-  const stored = JSON.parse(await fs.readFile(path.join(directories.at(-1)!, 'session-release-batches.json'), 'utf8'));
+  const stored = readStoredFixture(path.join(directories.at(-1)!, 'session-release-batches.json'));
   expect(stored[0]).toMatchObject({ state: 'succeeded', items: [{ state: 'released' }, { state: 'released' }] });
 });

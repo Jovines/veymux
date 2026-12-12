@@ -181,12 +181,13 @@ async fn node(dirs: &[PathBuf]) -> Option<(PathBuf, String)> {
         .await
         {
             let version = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-            if version
+            let parts: Vec<u32> = version
                 .trim_start_matches('v')
                 .split('.')
-                .next()
-                .and_then(|v| v.parse::<u32>().ok())
-                .is_some_and(|v| v >= 22)
+                .filter_map(|v| v.parse::<u32>().ok())
+                .collect();
+            if matches!(parts.as_slice(), [22, minor, ..] if *minor >= 16)
+                || matches!(parts.as_slice(), [major, ..] if *major >= 24)
             {
                 return Some((path, version));
             }
@@ -215,7 +216,7 @@ pub async fn status(pins: &BTreeMap<String, String>) -> Value {
         "ready"
     };
     let message = match phase {
-        "needs-node" => "需要先安装 Node.js 22 或更新版本",
+        "needs-node" => "需要先安装 Node.js 22.16+（22 LTS）或 24+",
         "needs-install" => "运行环境已就绪，点击安装本机服务",
         _ if running => "本机服务已就绪，可以打开工作空间",
         _ => "服务已停止，点击启动本机服务",

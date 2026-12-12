@@ -27,8 +27,8 @@ describe('collaboration task inbox request ownership', () => {
     requests[1].resolve({ tasks: [] });
     await Promise.all([oldRefresh, currentRefresh]);
     expect(useCollaborationTaskInbox.getState().error).toBeNull();
-    expect(mocks.list).toHaveBeenNthCalledWith(1, undefined, expect.any(AbortSignal));
-    expect(mocks.list).toHaveBeenNthCalledWith(2, undefined, expect.any(AbortSignal));
+    expect(mocks.list).toHaveBeenNthCalledWith(1, undefined, expect.any(AbortSignal), undefined);
+    expect(mocks.list).toHaveBeenNthCalledWith(2, undefined, expect.any(AbortSignal), undefined);
   });
 
   it('keeps a final secure-read failure visible and allows a later refresh to recover', async () => {

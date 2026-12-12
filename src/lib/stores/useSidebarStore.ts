@@ -127,8 +127,27 @@ function isRightSidebarWidthCache(value: unknown): value is Record<string, numbe
   ));
 }
 
+let rightSidebarWidthCacheRaw: string | null | undefined;
+let rightSidebarWidthCacheMemo: Record<string, number> = {};
+
 function readRightSidebarWidthCache(): Record<string, number> {
-  return readCache(RIGHT_SIDEBAR_WIDTHS_BY_CONTEXT_CACHE_KEY, isRightSidebarWidthCache) ?? {};
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(RIGHT_SIDEBAR_WIDTHS_BY_CONTEXT_CACHE_KEY);
+    if (raw === rightSidebarWidthCacheRaw) return rightSidebarWidthCacheMemo;
+    rightSidebarWidthCacheRaw = raw;
+    if (!raw) {
+      rightSidebarWidthCacheMemo = {};
+      return rightSidebarWidthCacheMemo;
+    }
+    const parsed = JSON.parse(raw);
+    rightSidebarWidthCacheMemo = isRightSidebarWidthCache(parsed) ? parsed : {};
+    return rightSidebarWidthCacheMemo;
+  } catch {
+    rightSidebarWidthCacheRaw = undefined;
+    rightSidebarWidthCacheMemo = {};
+    return rightSidebarWidthCacheMemo;
+  }
 }
 
 function writeRightSidebarWidthForContext(contextKey: string | null, width: number): void {
@@ -136,10 +155,15 @@ function writeRightSidebarWidthForContext(contextKey: string | null, width: numb
     writeRightSidebarWidth(width);
     return;
   }
-  writeCache(RIGHT_SIDEBAR_WIDTHS_BY_CONTEXT_CACHE_KEY, {
+  const next = {
     ...readRightSidebarWidthCache(),
     [contextKey]: width,
-  });
+  };
+  writeCache(RIGHT_SIDEBAR_WIDTHS_BY_CONTEXT_CACHE_KEY, next);
+  try {
+    rightSidebarWidthCacheRaw = window.localStorage.getItem(RIGHT_SIDEBAR_WIDTHS_BY_CONTEXT_CACHE_KEY);
+    rightSidebarWidthCacheMemo = next;
+  } catch { /* best-effort */ }
 }
 
 export function readRightSidebarLayoutPreference(): RightSidebarLayoutPreference {

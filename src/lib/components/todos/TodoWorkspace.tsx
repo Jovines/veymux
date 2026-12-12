@@ -172,7 +172,7 @@ export default function TodoWorkspace({ onOpenSidebar, leftSidebarVisible, activ
     ? preferences.choice : recentCollection ? { agentSlug: recentCollection.agentSlug, command: recentCollection.command, cwd: recentCollection.cwd } : undefined;
   const recentAgent = options.agents.find(agent => agent.slug === lastChoice?.agentSlug);
   const inheritedChoice = lastChoice && recentAgent && hasAgentCommandSelection(recentAgent.slug)
-    ? { ...lastChoice, command: getAgentLaunchCommand(recentAgent.slug, recentAgent.command) } : lastChoice;
+    ? { ...lastChoice, command: getAgentLaunchCommand(recentAgent.slug, recentAgent.command, recentAgent.yoloCommand) } : lastChoice;
   const config = resolveTodoConfig(data?.defaults.agentSlug ? data.defaults : { ...blankConfig, ...inheritedChoice }, options.agents, options.preferred, options.cwd);
   const collectionConfig = inheritedChoice ? { ...blankConfig, ...inheritedChoice } : config;
   const directories = todoDirectoryChoices(options.cwd, options.directories ?? [], data, workspace);

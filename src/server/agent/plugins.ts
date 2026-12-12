@@ -91,6 +91,8 @@ export interface AgentPluginManifest {
   resume?: PluginResumeConfig;
   /** Optional current-process native identity proof, independently of hooks. */
   nativeIdentity?: NativeProcessIdentityConfig;
+  /** Optional YOLO (auto-approve) launch command or `{command}` template. */
+  yoloCommand?: string;
   /** Make this Agent available as an automatic-title provider. */
   titleNamer?: PluginTitleNamerConfig;
 }
@@ -516,6 +518,16 @@ export function validateManifest(raw: unknown, dir: string): { manifest: AgentPl
     }
   }
 
+  // Optional yoloCommand
+  let yoloCommand: string | undefined;
+  if (m.yoloCommand !== undefined) {
+    if (typeof m.yoloCommand !== 'string' || !m.yoloCommand.trim() || m.yoloCommand.length > 512 || /[\x00-\x1f\x7f]/.test(m.yoloCommand)) {
+      errors.push('yoloCommand must be a non-empty single-line string (max 512 chars) if provided');
+    } else {
+      yoloCommand = m.yoloCommand.trim();
+    }
+  }
+
   if (errors.length > 0) {
     return {
       error: {
@@ -544,6 +556,7 @@ export function validateManifest(raw: unknown, dir: string): { manifest: AgentPl
       hooks,
       resume: resumeConfig,
       nativeIdentity,
+      yoloCommand,
       titleNamer,
     },
   };
@@ -562,7 +575,30 @@ export interface PluginLoadResult {
  * Scan ~/.veymux/agent-plugins/ for plugin directories, validate each
  * manifest, and return the loaded plugins + any validation errors.
  */
+let cachedPluginsResult: { dir: string; dirMtimeMs: number; expiresAt: number; result: PluginLoadResult } | null = null;
+const PLUGINS_CACHE_TTL_MS = 2_000;
+
+export function invalidatePluginsCache(): void {
+  cachedPluginsResult = null;
+}
+
 export function loadPlugins(): PluginLoadResult {
+  const now = Date.now();
+  let dirMtimeMs = -1;
+  try {
+    dirMtimeMs = fs.statSync(PLUGINS_DIR).mtimeMs;
+  } catch {
+    cachedPluginsResult = null;
+    return { plugins: [], errors: [] };
+  }
+  if (
+    cachedPluginsResult &&
+    cachedPluginsResult.dir === PLUGINS_DIR &&
+    cachedPluginsResult.dirMtimeMs === dirMtimeMs &&
+    now < cachedPluginsResult.expiresAt
+  ) {
+    return cachedPluginsResult.result;
+  }
   const plugins: LoadedPlugin[] = [];
   const errors: PluginValidationError[] = [];
 
@@ -623,7 +659,9 @@ export function loadPlugins(): PluginLoadResult {
     });
   }
 
-  return { plugins, errors };
+  const loadResult = { plugins, errors };
+  cachedPluginsResult = { dir: PLUGINS_DIR, dirMtimeMs, expiresAt: now + PLUGINS_CACHE_TTL_MS, result: loadResult };
+  return loadResult;
 }
 
 /**
@@ -645,6 +683,7 @@ export function savePlugin(manifest: AgentPluginManifest): string {
     updatedAt: now,
     checkedAt: null,
   });
+  invalidatePluginsCache();
   return dir;
 }
 
@@ -657,6 +696,7 @@ export function removePlugin(slug: string): void {
     throw new Error(`Plugin "${slug}" not found`);
   }
   fs.rmSync(dir, { recursive: true, force: true });
+  invalidatePluginsCache();
 }
 
 /**

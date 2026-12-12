@@ -94,6 +94,24 @@ it('keeps attachments and mentions inline in prose without duplicate cards or ra
   expect(screen.getByRole('group', { name: '提及 @助手' })).toBeTruthy();
   expect(view.container.textContent).toBe('比较图片1与图片1\n请@助手说明【图片9】');
 });
+it('renders multiple inline quotes in prose with click-to-preview modal while keeping legacy quote cards', () => {
+  const quotes = [
+    { reference: '引用1', author: 'Codex', time: '11:30', text: '第一段引用正文' },
+    { reference: '引用2', author: '用户', time: '11:31', text: '第二段引用正文' },
+  ];
+  const view = render(<ChatUserContent content={composeChatDraft('把【引用1】和【引用2】合并，忽略【引用9】', [], [], quotes)} />);
+  expect(screen.getByRole('button', { name: '预览引用 引用1' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '预览引用 引用2' })).toBeTruthy();
+  expect(view.container.textContent).toContain('【引用9】');
+  fireEvent.click(screen.getByRole('button', { name: '预览引用 引用2' }));
+  const dialog = screen.getByRole('dialog', { name: '引用内容预览' });
+  expect(dialog.textContent).toContain('第二段引用正文');
+  expect(dialog.textContent).toContain('用户 · 11:31');
+  fireEvent.click(screen.getByRole('button', { name: '关闭引用预览' }));
+  expect(screen.queryByRole('dialog', { name: '引用内容预览' })).toBeNull();
+  view.rerender(<ChatUserContent content={'> Codex · 11:30\n> 旧版单条引用\n\n继续说明'} />);
+  expect(view.container.querySelector('blockquote')?.textContent).toContain('旧版单条引用');
+});
 it('retains cards for older attachments without inline references and attachment-only messages', () => {
   const files = [{ path: '/tmp/old.png', name: '旧图.png' }, { path: '/tmp/new.png', name: '新图.png', reference: '图片2' }];
   const view = render(<ChatUserContent content={composeChatDraft('看【图片2】', files, [])} />);

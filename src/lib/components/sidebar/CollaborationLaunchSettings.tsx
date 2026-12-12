@@ -54,7 +54,21 @@ export function CollaborationLaunchSettings({ group, agents, busy, setBusy, refr
         {profile ? <div className="space-y-3 rounded-lg border border-border/20 p-3">
           <label className="block space-y-1 text-xs text-muted-foreground">方案名称<input className={field} value={profile.name} maxLength={100} onChange={e => edit({ name: e.target.value })} placeholder="例如：快速排查、深度实现" /></label>
           <AgentChoices label="Agent 类型" agents={agents} value={profile.agentSlug} onChange={slug => edit({ agentSlug: slug, command: agents.find(a => a.slug === slug)?.command ?? '' })} />
-          <label className="block space-y-1 text-xs text-muted-foreground">启动命令<input className={`${field} font-mono`} value={profile.command} maxLength={4096} onChange={e => edit({ command: e.target.value })} placeholder="填写完整命令，包括模型和启动参数" /></label>
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+              <label htmlFor={`collab-launch-cmd-${profile.id}`}>启动命令</label>
+              {(() => {
+                const profileAgent = agents.find(a => a.slug === profile.agentSlug);
+                if (!profileAgent?.yoloCommand) return null;
+                const usingYolo = profile.command.trim() === profileAgent.yoloCommand;
+                return <button type="button" className="min-h-8 px-1 text-xs text-primary hover:underline"
+                  onClick={() => edit({ command: usingYolo ? profileAgent.command : profileAgent.yoloCommand! })}>
+                  {usingYolo ? '切换为正常命令' : '填入 YOLO 命令'}
+                </button>;
+              })()}
+            </div>
+            <input id={`collab-launch-cmd-${profile.id}`} className={`${field} font-mono`} value={profile.command} maxLength={4096} onChange={e => edit({ command: e.target.value })} placeholder="填写完整命令，包括模型和启动参数" />
+          </div>
           <label className="block space-y-1 text-xs text-muted-foreground">使用备注<textarea aria-label="使用备注" className={`${field} min-h-24 resize-y`} value={profile.notes} maxLength={2000} onChange={e => edit({ notes: e.target.value })} placeholder="适合哪些任务、何时不要使用；协调者会读取这些备注。" /></label>
           <details className="text-[11px] text-muted-foreground"><summary className="min-h-11 cursor-pointer py-3">CLI 方案标识</summary><code className="break-all">{profile.id}</code></details>
           <button type="button" className={`${action} text-destructive hover:bg-destructive/10`} onClick={() => { const profiles = draft.profiles.filter(p => p.id !== selected); change({ ...draft, profiles, defaultId: draft.defaultId === selected ? '' : draft.defaultId }); setSelected(profiles[0]?.id ?? ''); }}><Trash2 size={14} />移除方案（保存后生效）</button>

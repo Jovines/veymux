@@ -1,5 +1,5 @@
+import { readSqliteValue, writeSqliteValue } from '../utils/sqliteValue.js';
 import { execFile, spawn } from 'child_process';
-import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
@@ -168,18 +168,14 @@ function normalizeCachedCatalog(input: unknown): CatalogCacheDoc | null {
 
 async function loadPersistentCache(): Promise<CatalogCacheDoc | null> {
   try {
-    return normalizeCachedCatalog(JSON.parse(await fs.promises.readFile(CACHE_FILE, 'utf8')));
+    return normalizeCachedCatalog(readSqliteValue(CACHE_FILE));
   } catch {
     return null;
   }
 }
 
 async function savePersistentCache(doc: CatalogCacheDoc): Promise<void> {
-  const directory = path.dirname(CACHE_FILE);
-  const temporary = `${CACHE_FILE}.${process.pid}.tmp`;
-  await fs.promises.mkdir(directory, { recursive: true });
-  await fs.promises.writeFile(temporary, JSON.stringify(doc, null, 2), 'utf8');
-  await fs.promises.rename(temporary, CACHE_FILE);
+  writeSqliteValue(CACHE_FILE, doc);
 }
 
 export function recommendTitleModel(models: TitleNamerModel[]): string | null {
@@ -246,13 +242,19 @@ async function listCodexModels(): Promise<TitleNamerModel[]> {
   });
 }
 
+const MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$/;
+
+function isValidTitleModelId(id: string): boolean {
+  return MODEL_ID_RE.test(id) && !id.includes('..');
+}
+
 export function parseClaudeSupportedModels(output: string): TitleNamerModel[] {
   const match = output.match(/supported (?:API )?model names are ([^\n]+?)(?:,?\s+but you passed|$)/i);
   if (!match) return [];
   return match[1]
     .split(/,|\band\b/i)
     .map((model) => model.trim().replace(/^["'`]+|["'`]+$/g, ''))
-    .filter((model) => /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,119}$/.test(model))
+    .filter((model) => isValidTitleModelId(model))
     .map((model) => ({ id: model, displayName: model, description: '', isDefault: false, isEconomical: false }));
 }
 
@@ -269,6 +271,43 @@ async function listClaudeModels(): Promise<TitleNamerModel[]> {
     if (candidate.code === 'ENOENT') throw error;
     return parseClaudeSupportedModels(`${candidate.stdout ?? ''}\n${candidate.stderr ?? ''}`);
   }
+}
+
+export function parsePiSupportedModels(output: string): TitleNamerModel[] {
+  const seen = new Set<string>();
+  const models: TitleNamerModel[] = [];
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const cols = line.split(/\s+/);
+    if (cols.length < 2) continue;
+    const [provider, model, context, maxOut] = cols as [string, string, string?, string?];
+    if (provider.toLowerCase() === 'provider' && model.toLowerCase() === 'model') continue;
+    if (/^[-=]+$/.test(provider)) continue;
+    const id = `${provider}/${model}`;
+    if (!isValidTitleModelId(id) || seen.has(id)) continue;
+    seen.add(id);
+    const description = context
+      ? `context ${context}${maxOut ? `, max-out ${maxOut}` : ''}`
+      : '';
+    models.push({
+      id,
+      displayName: id,
+      description,
+      isDefault: false,
+      isEconomical: false,
+    });
+  }
+  return models;
+}
+
+async function listPiModels(): Promise<TitleNamerModel[]> {
+  const { stdout } = await execFileAsync('pi', ['--list-models'], {
+    timeout: PROBE_TIMEOUT_MS,
+    maxBuffer: 256 * 1024,
+    env: nativeTitleCommandEnv(),
+  });
+  return parsePiSupportedModels(stdout);
 }
 
 export function normalizeDiscoveredModelCatalog(input: unknown): NormalizedModelCatalog {
@@ -300,7 +339,7 @@ export function normalizeDiscoveredModelCatalog(input: unknown): NormalizedModel
         })()
         : '';
     const id = rawId.trim();
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,119}$/.test(id) || seenIds.has(id)) {
+    if (!isValidTitleModelId(id) || seenIds.has(id)) {
       ignoredEntries += 1;
       return [];
     }
@@ -515,6 +554,9 @@ export async function runTitleNamer(slug: string, prompt: string, model?: string
   } else if (slug === 'claude') {
     command = 'claude';
     args = [...(model ? ['--model', model] : []), '--no-session-persistence', '-p', prompt];
+  } else if (slug === 'pi') {
+    command = 'pi';
+    args = ['-p', '--no-session', '--no-tools', '--thinking', 'off', ...(model ? ['--model', model] : []), '--', prompt];
   } else {
     const provider = pluginTitleNamers().find((entry) => entry.slug === slug);
     if (!provider || !isPluginTitleExecutionEnabled(slug)) return null;
@@ -538,17 +580,20 @@ async function refreshTitleNamerCatalog(): Promise<TitleNamerInfo[]> {
   if (refreshPromise) return refreshPromise;
   refreshPromise = (async () => {
   const plugins = pluginTitleNamers();
-  const [codex, claude, ...pluginResults] = await Promise.allSettled([
+  const [codex, claude, pi, ...pluginResults] = await Promise.allSettled([
     listCodexModels(),
     listClaudeModels(),
+    listPiModels(),
     ...plugins.map((provider) => provider.config.models && isPluginTitleExecutionEnabled(provider.slug)
       ? listPluginModels(provider.config, provider.dir)
       : Promise.resolve({ models: [], recommendedModel: null, ignoredEntries: 0 })),
   ]);
   const previousCodex = cached?.value.find((namer) => namer.slug === 'codex');
   const previousClaude = cached?.value.find((namer) => namer.slug === 'claude');
+  const previousPi = cached?.value.find((namer) => namer.slug === 'pi');
   const codexModels = codex.status === 'fulfilled' ? codex.value : previousCodex?.models ?? [];
   const claudeModels = claude.status === 'fulfilled' ? claude.value : previousClaude?.models ?? [];
+  const piModels = pi.status === 'fulfilled' ? pi.value : previousPi?.models ?? [];
   const value: TitleNamerInfo[] = [
     {
       slug: 'codex',
@@ -563,6 +608,13 @@ async function refreshTitleNamerCatalog(): Promise<TitleNamerInfo[]> {
       available: claude.status === 'fulfilled' || previousClaude?.available === true,
       models: claudeModels,
       recommendedModel: recommendTitleModel(claudeModels),
+    },
+    {
+      slug: 'pi',
+      displayName: 'Pi',
+      available: pi.status === 'fulfilled' || previousPi?.available === true,
+      models: piModels,
+      recommendedModel: recommendTitleModel(piModels),
     },
     ...plugins.map((provider, index): TitleNamerInfo => {
       const result = pluginResults[index];
@@ -592,7 +644,7 @@ export async function getTitleNamerCatalog(force = false): Promise<TitleNamerInf
   if (!cached) cached = await loadPersistentCache();
   if (!cached) return refreshTitleNamerCatalog();
 
-  const expectedSlugs = new Set(['codex', 'claude', ...pluginTitleNamers().map((provider) => provider.slug)]);
+  const expectedSlugs = new Set(['codex', 'claude', 'pi', ...pluginTitleNamers().map((provider) => provider.slug)]);
   if (cached.value.length !== expectedSlugs.size || cached.value.some((entry) => !expectedSlugs.has(entry.slug))) {
     return refreshTitleNamerCatalog();
   }

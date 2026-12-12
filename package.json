@@ -23,8 +23,6 @@
     "scripts/postinstall.mjs",
     "scripts/migrate-user-data.cjs",
     "scripts/install-utils.cjs",
-    "scripts/ensure-sqlite.cjs",
-    "scripts/native-build-env.cjs",
     "scripts/android-bitrate/bitrate.jar",
     "scripts/android-bitrate/scrcpy-server-v3.3.4",
     "scripts/android-bitrate/LICENSE",
@@ -100,7 +98,6 @@
     "@xterm/addon-webgl": "0.20.0-beta.309",
     "@xterm/headless": "^6.1.0-beta.287",
     "@xterm/xterm": "6.1.0-beta.315",
-    "better-sqlite3": "12.11.1",
     "browser-haptic": "^1.0.13",
     "busboy": "^1.6.0",
     "cookie-parser": "^1.4.7",
@@ -138,7 +135,7 @@
     "@types/express": "^4.17.21",
     "@types/guacamole-common-js": "^1.5.5",
     "@types/heic-convert": "^2.1.1",
-    "@types/node": "^20.11.0",
+    "@types/node": "^22.20.5",
     "@types/react": "^18.2.0",
     "@types/react-dom": "^18.2.0",
     "@types/three": "^0.185.3",
@@ -165,7 +162,7 @@
     "vitest": "^4.0.17"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": "^22.16.0 || >=24.0.0"
   },
   "keywords": [
     "terminal",
@@ -185,9 +182,5 @@
   },
   "overrides": {
     "prismjs": "^1.30.0"
-  },
-  "optionalDependencies": {
-    "@fails-components/webtransport": "1.6.11",
-    "@fails-components/webtransport-transport-http3-quiche": "1.6.11"
   }
 }

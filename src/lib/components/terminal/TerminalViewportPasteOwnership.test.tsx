@@ -320,6 +320,18 @@ describe('TerminalViewport async paste ownership', () => {
       vi.advanceTimersByTime(200);
     });
     expect(onResize).toHaveBeenLastCalledWith(140, 36, expect.any(Number));
+    // Reclaiming via interaction while disconnected must allow the upcoming
+    // connected refresh to reconcile the server size instead of dropping it.
+    act(() => {
+      ref.current!.notifyServerSize(57, 38, 'ws-attach:phone');
+      ref.current!.setSessionReady(false);
+      ref.current!.ensureSizeMatches('window-focus');
+      ref.current!.setSessionReady(true, { cols: 57, rows: 38 });
+      ref.current!.requestRefresh('connected', { reconcileServerSize: true });
+      vi.advanceTimersByTime(200);
+    });
+    expect(onResize).toHaveBeenLastCalledWith(140, 36, expect.any(Number));
+    expect(onResize).toHaveBeenCalledTimes(4);
   });
 
   it('reconciles the measured grid once when an already mounted session becomes active after a remote resize', async () => {

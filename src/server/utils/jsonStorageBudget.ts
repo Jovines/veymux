@@ -1,9 +1,7 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { atomicIntegrationWrite } from '../agent/integrationJournal.js';
+import { readSqliteValue, writeSqliteValue } from './sqliteValue.js';
 
-export interface JsonStorageOptions { backend?: 'json' | 'sqlite'; maxBytes?: number; warnPercent?: number }
+export interface JsonStorageOptions { backend?: 'sqlite'; maxBytes?: number; warnPercent?: number }
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 
 /** Admission limits protect against new work, not against recording the outcome
@@ -21,11 +19,11 @@ export class JsonStorageBudget {
     this.maxBytes = options.maxBytes ?? Number(process.env[setting] ?? fallback);
     this.warnPercent = options.warnPercent ?? Number(process.env.VEYMUX_STORAGE_WARN_PERCENT ?? 80);
     if (!Number.isSafeInteger(this.maxBytes) || this.maxBytes < 1 || !Number.isSafeInteger(this.warnPercent) || this.warnPercent < 1 || this.warnPercent > 100) throw new Error(`Invalid storage configuration: ${setting} / VEYMUX_STORAGE_WARN_PERCENT`);
-    try { const raw = fs.readFileSync(file); this.bytes = raw.length; this.fingerprint = digest(raw); }
+    try { const value = readSqliteValue(file); if (value !== null) { const raw = JSON.stringify(value); this.bytes = Buffer.byteLength(raw); this.fingerprint = digest(raw); } }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     this.report();
   }
-  status() { return { store: this.label, bytes: this.bytes, max_bytes: this.maxBytes, warning_percent: this.warnPercent,
+  status() { return { store: this.label, backend:'sqlite' as const, bytes: this.bytes, max_bytes: this.maxBytes, warning_percent: this.warnPercent,
     state: this.bytes >= this.maxBytes ? 'full' : this.bytes >= this.maxBytes * this.warnPercent / 100 ? 'warning' : 'ok',
     control_writes_use_admission_budget: false, commit_unconfirmed: this.uncertain }; }
   private report(): void {
@@ -44,29 +42,15 @@ export class JsonStorageBudget {
   }
   committed(serialized: string): void { this.bytes = Buffer.byteLength(serialized); this.fingerprint = digest(serialized); this.report(); }
   failed(): void {
-    try { this.uncertain = digest(fs.readFileSync(this.file)) !== this.fingerprint; }
+    try { const current=readSqliteValue(this.file); this.uncertain = (current === null ? undefined : digest(JSON.stringify(current))) !== this.fingerprint; }
     catch (readError) { this.uncertain = (readError as NodeJS.ErrnoException).code !== 'ENOENT' || this.fingerprint !== undefined; }
   }
-  /** Confirm the exact already-written document without overwriting an
-   * uncertain commit or another writer's state. Used by durable receipt replay. */
-  reconfirm(serialized: string): void {
-    const expected = Buffer.from(serialized), descriptor = fs.openSync(this.file, 'r');
-    try {
-      if (!fs.readFileSync(descriptor).equals(expected)) throw new Error(`${this.label}: persisted state changed; reopen before confirming`);
-      fs.fsyncSync(descriptor);
-    } finally { fs.closeSync(descriptor); }
-    const directory = fs.openSync(path.dirname(this.file), 'r');
-    try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
-    if (!fs.readFileSync(this.file).equals(expected)) throw new Error(`${this.label}: persisted state changed; reopen before confirming`);
-    this.committed(serialized); this.uncertain = false;
-  }
-  write(serialized: string, control = false): void {
-    this.admit(serialized, control);
-    try { atomicIntegrationWrite(this.file, fd => fs.writeFileSync(fd, serialized)); }
-    catch (error) {
-      this.failed();
-      throw error;
-    }
+  writeValue(value: unknown, control = false): void {
+    const serialized = JSON.stringify(value);
+    this.admit(serialized,control);
+    try { writeSqliteValue(this.file,value); }
+    catch (error) { this.failed(); throw error; }
     this.committed(serialized);
   }
+  write(serialized: string, control = false): void { this.writeValue(JSON.parse(serialized),control); }
 }

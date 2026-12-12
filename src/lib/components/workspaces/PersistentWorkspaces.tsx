@@ -6,7 +6,7 @@ import { useSessionDirectory } from '../../stores/useSessionDirectory';
 import { useCollaborationNavigation } from '../../stores/useCollaborationNavigation';
 import { savedConnection, SECURE_STATE_EVENT } from '../../federation/browserIntegration';
 import { startVisiblePolling } from '../sidebar/startVisiblePolling';
-import type { PersistentWorkspace, WorkspaceRun, WorkspaceSnapshot } from '../../../server/workspaces/types';
+import type { PersistentWorkspace, WorkspaceSnapshot } from '../../../server/workspaces/types';
 import { planLabel, shortTime, runLabels as status } from './workspacePresentation';
 const quiet = 'inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-lg px-3 text-sm text-muted-foreground hover:bg-surface-2 hover:text-foreground disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 const primary = 'inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';

@@ -1,3 +1,4 @@
+import { writeStoredFixture } from '../../../tests/helpers/storedState.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,7 +9,7 @@ afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: tru
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'veymux-route-')); dirs.push(dir); const file = join(dir, 'routes.json');
   const token = 'secret'.repeat(8); let now = 1000; let authorized = true;
-  const config = { relays: [{ id: 'A', token, targets: ['C'] }] }; writeFileSync(file, JSON.stringify(config));
+  const config = { relays: [{ id: 'A', token, targets: ['C'] }] }; writeStoredFixture(file,config);
   return { access: new RouteAccess(file, () => now, () => authorized), file, config, token, revokeSubject: () => { authorized = false; }, time: (value: number) => { now = value; } };
 }
 describe('route authentication', () => {
@@ -40,12 +41,12 @@ describe('route authentication', () => {
     const alternates = [{ serviceId: 'C', url: 'https://c-home.example' }, { serviceId: 'C', url: 'https://c-office.example' }];
     const access = new RouteAccess(file, Date.now, () => true, () => alternates);
     expect(access.configuredDirectTargets()).toEqual(alternates);
-    writeFileSync(file, JSON.stringify({ directTargets: [{ serviceId: 'C', url: 'https://c-admin.example' }] }));
+    writeStoredFixture(file,{ directTargets: [{ serviceId: 'C', url: 'https://c-admin.example' }] });
     expect(access.configuredDirectTargets()).toEqual([{ serviceId: 'C', url: 'https://c-admin.example' }]);
   });
   it('exposes only target identities and normalized origins, never relay tokens or CA paths', () => {
     const { access, config, file } = setup();
-    writeFileSync(file, JSON.stringify({ ...config, directTargets: [{ serviceId: 'D', url: 'wss://d.internal/api/federation/secure', caPath: '/private/root.pem' }] }));
+    writeStoredFixture(file,{ ...config, directTargets: [{ serviceId: 'D', url: 'wss://d.internal/api/federation/secure', caPath: '/private/root.pem' }] });
     expect(access.configuredTargets()).toEqual([{ serviceId: 'C' }, { serviceId: 'D', url: 'https://d.internal' }]);
     writeFileSync(file, 'broken');
     expect(access.configuredTargets()).toEqual([]);
@@ -78,7 +79,7 @@ describe('route authentication', () => {
   });
   it('reloads revocation and fails closed on malformed config', () => {
     const { access, token, config, file } = setup(); const relay = access.authenticate(`Bearer ${token}`)!;
-    config.relays[0].token = 'replacement'.repeat(8); writeFileSync(file, JSON.stringify(config));
+    config.relays[0].token = 'replacement'.repeat(8); writeStoredFixture(file,config);
     expect(access.allowRegister(relay, 'C')).toBe(false); expect(access.authenticate(`Bearer ${token}`)).toBeNull();
     writeFileSync(file, 'broken'); expect(access.allowRegister(relay, 'C')).toBe(false);
     expect(access.authenticate()).toBeNull();

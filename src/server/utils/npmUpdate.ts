@@ -3,10 +3,8 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createRequire } from 'node:module';
 
 const execFileAsync = promisify(execFile);
-const require = createRequire(import.meta.url);
 
 export const OFFICIAL_NPM_REGISTRY = 'https://registry.npmjs.org';
 const VEYMUX_PACKAGE = 'veymux';
@@ -139,13 +137,6 @@ export function npmRuntimeEnvironment(execPath = process.execPath, env = process
   return { ...env, PATH: [path.dirname(execPath), ...systemBins, env.PATH].filter(Boolean).join(path.delimiter) };
 }
 
-async function installEnvironment(): Promise<NodeJS.ProcessEnv> {
-  const { nativeBuildEnvironment } = require('../../../scripts/native-build-env.cjs') as {
-    nativeBuildEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
-  };
-  return nativeBuildEnvironment(npmRuntimeEnvironment());
-}
-
 function npmExecutable(): string {
   return process.platform === 'win32' ? 'npm.cmd' : 'npm';
 }
@@ -171,7 +162,7 @@ export async function installVeymuxVersion(version: string, registry: string | n
   if (compareVersions(installedVersion(installation), version) > 0) {
     throw new Error('Running Veymux location already contains a newer version; restart that installation manually.');
   }
-  const env = await installEnvironment();
+  const env = npmRuntimeEnvironment();
   await new Promise<void>((resolve, reject) => {
     const child = spawn(executable, buildNpmInstallArgs(version, registry, installation.prefix), {
       stdio: 'inherit',

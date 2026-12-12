@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { useEffect } from 'react';
 import { currentSecureClient, savedConnection } from '../../federation/browserIntegration';
+import { useSessionDirectoryStore } from '../../stores/useSessionDirectory';
 export type SessionViewMode = 'terminal' | 'chat';
 const state = create<{ modes: Record<string, SessionViewMode>; errors: Record<string, string | undefined> }>(() => ({ modes: {}, errors: {} }));
 const clearError = (key: string) => state.setState(value => ({ errors: { ...value.errors, [key]: undefined } }));
@@ -8,7 +9,8 @@ interface Entry { refs: number; epoch: number; writing: boolean; reading: boolea
 const entries = new Map<string, Entry>();
 const valid = (mode: unknown): mode is SessionViewMode => mode === 'terminal' || mode === 'chat';
 function apply(key: string, mode: SessionViewMode) {
-  state.setState(value => ({ modes: { ...value.modes, [key]: mode } }));
+  if (state.getState().modes[key] === mode) return;
+  state.setState(value => value.modes[key] === mode ? value : ({ modes: { ...value.modes, [key]: mode } }));
   try { localStorage.setItem(key, mode); } catch { /* Retain the server-backed in-memory value. */ }
 }
 const scope = () => savedConnection()?.targetPeerId || location.origin;
@@ -16,8 +18,17 @@ const modeKey = (sessionId: string) => `veymux:session-view:${scope()}:${session
 export function readSessionViewMode(sessionId: string): SessionViewMode {
   const key = modeKey(sessionId), stored = state.getState().modes[key];
   if (stored) return stored;
+  const directoryMode = useSessionDirectoryStore.getState().records.find(record => record.sessionId === sessionId)?.viewMode;
+  if (valid(directoryMode)) return directoryMode;
   try { const cached = localStorage.getItem(key); if (valid(cached)) return cached; } catch { /* Optional cache. */ }
   return 'terminal';
+}
+export function resetSessionViewModeState(): void {
+  for (const entry of entries.values()) {
+    if (entry.timer) clearInterval(entry.timer);
+  }
+  entries.clear();
+  state.setState({ modes: {}, errors: {} });
 }
 /** Seed before rendering the new workspace, using the same serialized persistence as switches. */
 export function initializeSessionViewMode(sessionId: string, mode: SessionViewMode): void {
@@ -56,8 +67,17 @@ async function write(entry: Entry, mode: SessionViewMode) {
 export function useSessionViewMode(sessionId: string, synchronize = true, defaultMode: SessionViewMode = 'terminal', preferDefault = false): [SessionViewMode, (mode: SessionViewMode) => void, string | undefined, () => void] {
   const target = savedConnection()?.targetPeerId || location.origin, key = `veymux:session-view:${target}:${sessionId}`;
   const stored = state(value => value.modes[key]), error = state(value => value.errors[key]);
+  // Inventory already carries the mode. Start the correct view and its history
+  // immediately; the independent preference read remains a background check.
+  const directoryMode = useSessionDirectoryStore(value => value.records.find(record => record.sessionId === sessionId)?.viewMode);
   let cached: SessionViewMode | undefined, fallback = defaultMode;
-  try { const local = localStorage.getItem(key); if (valid(local)) cached = local; if (sessionStorage.getItem(`veymux:shared-view:${target}`) === 'chat') fallback = 'chat'; } catch { /* Optional local cache. */ }
+  if (!stored) {
+    try {
+      const local = localStorage.getItem(key);
+      if (valid(local)) cached = local;
+      if (sessionStorage.getItem(`veymux:shared-view:${target}`) === 'chat') fallback = 'chat';
+    } catch { /* Optional local cache. */ }
+  }
   useEffect(() => {
     if (!sessionId || !synchronize) return;
     let entry = entries.get(key);
@@ -79,12 +99,12 @@ export function useSessionViewMode(sessionId: string, synchronize = true, defaul
         else if (result.mode === null && (preferDefault || cached)) { const initial = preferDefault ? defaultMode : cached!; apply(key, initial); void write(owned, initial); }
       } catch { /* Keep the last view while disconnected. */ } finally { owned.reading = false; }
     };
-    if (!entry.timer) { void refresh(); entry.timer = setInterval(() => void refresh(), 2500); }
+    if (!entry.timer) { void refresh(); entry.timer = setInterval(() => void refresh(), 15000); }
     const visible = () => { if (document.visibilityState === 'visible') void refresh(); };
     window.addEventListener('online', visible); document.addEventListener('visibilitychange', visible);
     return () => { window.removeEventListener('online', visible); document.removeEventListener('visibilitychange', visible); if (--owned.refs === 0) { clearInterval(owned.timer); owned.timer = undefined; if (!owned.writing) entries.delete(key); } };
   }, [sessionId, synchronize, key, target, defaultMode, preferDefault]);
-  return [stored || (preferDefault ? fallback : cached || fallback), mode => {
+  return [stored || (preferDefault ? fallback : valid(directoryMode) ? directoryMode : cached || fallback), mode => {
     if (!sessionId) return;
     clearError(key); apply(key, mode);
     const entry = entries.get(key);

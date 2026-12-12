@@ -77,6 +77,7 @@ export class CollaborationDeliveryWorker {
     this.lastTickAt = Date.now();
     try {
       const ids = this.options.store.pendingRecipients().filter(this.options.isLocal);
+      if (ids.length === 0 && this.states.size === 0 && this.failures.size === 0 && this.submitted.size === 0) return;
       const pending = new Set(ids);
       for (const [id, state] of this.states) {
         if (!pending.has(id) && !this.running.has(id) && this.lastTickAt - state.checkedAt >= 15_000) this.states.delete(id);

@@ -2,7 +2,6 @@
 .swiper.session-chat-swiper { touch-action: pan-x pan-y; }
 /* The replica and real editor share one grid cell. A trailing space in the
    replica preserves the last empty line, without resetting the live height. */
-.session-chat-composer div:has(> .session-chat-input) { display: grid; }
 .session-chat-input, .session-chat-input-sizer { min-height: 44px; max-height: 176px; }
 .session-chat-input { overscroll-behavior-y: contain; touch-action: pan-y; }
 .session-chat-composer { overscroll-behavior-y: none; }

@@ -1,3 +1,4 @@
+import { readSqliteValue } from '../utils/sqliteValue.js';
 import express from 'express';
 import { createServer, type ServerResponse, type Server } from 'node:http';
 import fs from 'node:fs';
@@ -68,7 +69,7 @@ export class IntegrationRuntime {
     });
     this.releaseBatchFile = path.join(options.directory, 'session-release-batches.json');
     try {
-      const saved = JSON.parse(fs.readFileSync(this.releaseBatchFile, 'utf8')) as ReleaseBatchOperation[];
+      const saved = readSqliteValue<ReleaseBatchOperation[]>(this.releaseBatchFile) ?? [];
       if (!Array.isArray(saved)) throw new Error('Invalid batch release journal');
       this.releaseBatchOperations = saved;
       for (const operation of this.releaseBatchOperations) {
@@ -301,7 +302,7 @@ export class IntegrationRuntime {
       integration_principal: true, group_scoped_permissions: true, durable_event_push: true, session_access_tickets: true, session_access_readers:true,
       session_access_exclusive: true, session_access_state: true,
       event_ack_semantics: 'durable_received', correlated_task_responses: true, accepted_task_comments: true,
-      segmented_event_storage: true, event_storage_diagnostics: true, explicit_consumer_retirement: true,
+      segmented_event_storage: false, sqlite_event_storage: true, event_storage_diagnostics: true, explicit_consumer_retirement: true,
       idempotent_session_create: true, exact_session_restore: true, external_validation: false,
       startup_input_conditions: true, session_runtime_release: true, stable_session_identity: true, session_lifecycle_generation: true,
       session_resume_configuration: true, session_lifecycle_min_version: '1.4.309',

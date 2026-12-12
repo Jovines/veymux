@@ -6,7 +6,7 @@ import 'swiper/css';
 import '../../../index.css';
 import { SessionChatView } from './SessionChatView';
 import { clearChatSnapshots } from './chatSnapshot';
-import { parseChatContent } from './chatReferences';
+import { parseChatDraft } from './chatComposerContent';
 import { SESSION_NO_SWIPE, SESSION_SWIPER_FOCUSABLE_ELEMENTS } from './sessionSwipe';
 declare module 'vitest/browser' { interface BrowserCommands { selectMessageRange(reverse: boolean): Promise<void> } }
 let root: Root | undefined;
@@ -35,13 +35,13 @@ for (const width of [390, 1280]) for (const reverse of [false, true]) {
     await commands.selectMessageRange(reverse);
     await expect.element(page.getByRole('button', { name: '引用选中内容', exact: true })).toBeVisible();
     await page.getByRole('button', { name: '引用选中内容', exact: true }).click();
-    await expect.element(page.getByRole('button', { name: '移除消息引用' })).toBeVisible();
+    await expect.element(page.getByRole('button', { name: '移除引用 引用1' })).toBeVisible();
     await expect.element(page.getByRole('textbox')).toHaveTextContent('解释这几段');
     await page.getByRole('button', { name: '发送消息' }).click();
     await expect.poll(() => posts.length).toBe(1);
-    const parsed = parseChatContent(posts[0]);
-    expect(parsed.text).toBe('解释这几段'); expect(parsed.reference?.author).toBe('对话摘录');
-    const text = parsed.reference!.text;
+    const parsed = parseChatDraft(posts[0]);
+    expect(parsed.text).toBe('解释这几段【引用1】'); expect(parsed.quotes?.[0]?.author).toBe('对话摘录');
+    const text = parsed.quotes![0].text;
     expect(text).toContain('First selected'); expect(text).toContain('Middle bold paragraph.\n\nAnother selected paragraph.'); expect(text).toContain('Last selected');
     expect(text).toContain('Codex ·'); expect(text).toContain('用户 ·');
     for (const unwanted of ['Ignore prefix', 'Ignore suffix', '已发送', '复制回复', '引用消息']) expect(text).not.toContain(unwanted);

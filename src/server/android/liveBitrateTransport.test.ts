@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
+import { readStoredFixture } from '../../../tests/helpers/storedState';
 import { createFederationRuntime } from '../federation/runtime';
 import { RelayClient, RelayRouter } from '../federation/relay';
 import { RelaySocket } from '../../lib/federation/relaySocket';
@@ -76,7 +77,7 @@ describe('live bitrate encrypted stream', () => {
     const denied = client.openSocket(androidStreamPath(serial));
     await vi.waitFor(() => expect(denied.readyState).toBe(3));
     expect(create).not.toHaveBeenCalled();
-    const { pairingCode } = JSON.parse(readFileSync(join(directory, 'pairing.json'), 'utf8'));
+    const { pairingCode } = readStoredFixture(join(directory, 'pairing.json'));
     await client.request({ type: 'pair', code: pairingCode });
     const stream = client.openSocket(androidStreamPath(serial));
     const messages: Record<string, unknown>[] = [];

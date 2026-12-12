@@ -16,23 +16,29 @@ function visibleError(error: unknown): string {
 export const useCollaborationTaskInbox = create<{ tasks: CollaborationTaskView[]; allTasks: CollaborationTaskView[]; error: string | null; refresh: () => Promise<void> }>((set) => {
   let nextOwner = 0;
   let displayedTarget: string | undefined;
+  let lastRevision: string | undefined;
   let lastLoggedError: string | null = null;
   let active: { owner: number; target: string; controller: AbortController; promise: Promise<void> } | undefined;
   return { tasks: [], allTasks: [], error: null, refresh: async () => {
     const target = targetKey();
     if (active?.target === target) return active.promise;
     active?.controller.abort();
-    if(displayedTarget!==target){displayedTarget=target;lastLoggedError=null;set({tasks:[],allTasks:[],error:null});}
+    if(displayedTarget!==target){displayedTarget=target;lastRevision=undefined;lastLoggedError=null;set({tasks:[],allTasks:[],error:null});}
     const owner = ++nextOwner, controller = new AbortController();
     const request = { owner, target, controller, promise: Promise.resolve() };
     active = request;
     const isCurrent = () => active?.owner === owner && targetKey() === target;
     request.promise = (async () => {
       try {
-        const { tasks } = await listCollaborationTasks(undefined, controller.signal);
+        const result = await listCollaborationTasks(undefined, controller.signal, lastRevision);
         if (isCurrent()) {
           lastLoggedError = null;
-          set({ tasks: tasks.filter(collaborationTaskNeedsAttention), allTasks: tasks, error: null });
+          if (typeof result.revision === 'string') lastRevision = result.revision;
+          if (result.unchanged) {
+            set((state) => (state.error === null ? state : { error: null }));
+          } else if (Array.isArray(result.tasks)) {
+            set({ tasks: result.tasks.filter(collaborationTaskNeedsAttention), allTasks: result.tasks, error: null });
+          }
         }
       } catch (error) {
         if (!isCurrent() || controller.signal.aborted || error instanceof Error && error.name === 'AbortError') return;

@@ -13,7 +13,14 @@ it('starts history before the renderer is ready and reuses even an already-compl
   expect(fetch).toHaveBeenCalledOnce(); release();
   await readChatHistory('warm', new AbortController().signal, 'one');
   expect(fetch).toHaveBeenCalledTimes(2);
-  expect(fetch.mock.calls[1][0]).toBe('/api/terminal/warm/chat?limit=30&replyContext=1&revision=one');
+  expect(fetch.mock.calls[1][0]).toBe('/api/terminal/warm/chat?limit=12&replyContext=1&revision=one');
+});
+it('opens a bounded recent page while keeping full pages for older history, live catch-up and reply navigation', async () => {
+  const fetch = vi.fn(async (_url: RequestInfo | URL) => Response.json({ messages: [] })); vi.stubGlobal('fetch', fetch);
+  const signal = new AbortController().signal;
+  await readChatHistory('pages', signal);
+  for (const query of [{ before: 'older' }, { after: 'newer' }, { around: 'reply' }]) await readChatHistory('pages', signal, undefined, query);
+  expect(fetch.mock.calls.map(call => new URL(String(call[0]), 'https://example.com').searchParams.get('limit'))).toEqual(['12', '30', '30', '30']);
 });
 it('does not launch a second warm request after a mounted view already requested history', async () => {
   const fetch = vi.fn(async () => Response.json({ messages: [] })); vi.stubGlobal('fetch', fetch);

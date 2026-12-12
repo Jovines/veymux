@@ -1,7 +1,6 @@
+import { readSqliteValue, writeSqliteValue, getSqliteValueToken } from '../utils/sqliteValue.js';
 import { validShareResources, type ShareResources } from '../shared/shareResources.js';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, openSync, writeFileSync, fsyncSync, closeSync, renameSync, unlinkSync, chmodSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
 import type { AuthorizationScope, GrantInput } from './authorization.js';
 import { validSessionAppearances, restrictSessionAppearances, type SessionAppearances } from '../shared/sessionAppearance.js';
 
@@ -40,40 +39,55 @@ export function validateInvitation(input: unknown): asserts input is InvitationI
  * reusable links bind issued grants to revocable link authority. Codes are never persisted. */
 export class InvitationStore {
   private now: () => number;
+  private cachedToken: string | null = null;
+  private cachedInvitations: Invitation[] = [];
+  private cachedReusableHashes = new Set<string>();
+  private mutationSeq = 0;
+  get version(): number { return this.mutationSeq; }
   constructor(private options: { filePath: string; serviceId: string; now?: () => number }) {
-    requireValid(identity(options.serviceId)); this.now = options.now ?? Date.now; this.read();
+    requireValid(identity(options.serviceId)); this.now = options.now ?? Date.now; this.readCached();
   }
   private hash(code: string) { return createHash('sha256').update(`veymux-invitation-v1:${this.options.serviceId}:`).update(code).digest('hex'); }
   /** Link expiry stops new acceptance, while explicit link revocation also
    * invalidates existing reusable-link grants, even across a crash mid-revoke. */
-  hasGrantAuthority(id: string): boolean { try { return this.read().some(invite => invite.hash === id && invite.reusable === true); } catch { return false; } }
-  private read(): Invitation[] {
-    let raw: string;
-    try { raw = readFileSync(this.options.filePath, 'utf8'); chmodSync(this.options.filePath, 0o600); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
-    const data: unknown = JSON.parse(raw);
+  hasGrantAuthority(id: string): boolean { try { return this.readCached().reusableHashes.has(id); } catch { return false; } }
+  private readCached(): { invitations: Invitation[]; reusableHashes: Set<string> } {
+    const token = getSqliteValueToken(this.options.filePath);
+    if (token === this.cachedToken) return { invitations: this.cachedInvitations, reusableHashes: this.cachedReusableHashes };
+    const data: unknown = readSqliteValue(this.options.filePath);
+    const nextToken = getSqliteValueToken(this.options.filePath);
+    if (data === null) {
+      this.cachedInvitations = [];
+      this.cachedReusableHashes = new Set();
+      this.cachedToken = nextToken;
+      return { invitations: this.cachedInvitations, reusableHashes: this.cachedReusableHashes };
+    }
     requireValid(record(data) && data.version === 1 && data.serviceId === this.options.serviceId && Array.isArray(data.invitations) && data.invitations.length <= 2048);
     const seen = new Set<string>();
+    const reusableHashes = new Set<string>();
     for (const item of data.invitations) {
       requireValid(record(item) && Object.keys(item).every(k => ['scope', 'actions', 'label', 'expiresAt', 'hash', 'issuerId', 'createdAt', 'invitationExpiresAt', 'consumedAt', 'consumedBy', 'resources', 'sessionAppearance', 'reusable', 'linkExpiresAt', 'subjects'].includes(k)));
       const { scope, actions, resources, sessionAppearance, label, expiresAt, hash, issuerId, createdAt, invitationExpiresAt, consumedAt, consumedBy } = item;
       validateInvitation({ scope, actions, ...(resources === undefined ? {} : { resources }), ...(sessionAppearance === undefined ? {} : { sessionAppearance }), ...(label === undefined ? {} : { label }), ...(expiresAt === undefined ? {} : { expiresAt }), ...(item.reusable === undefined ? {} : { reusable: item.reusable }), ...(item.linkExpiresAt === undefined ? {} : { linkExpiresAt: item.linkExpiresAt }) });
       requireValid(typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash) && !seen.has(hash) && identity(issuerId)); seen.add(hash);
+      if (item.reusable === true) reusableHashes.add(hash as string);
       requireValid(Number.isSafeInteger(createdAt) && (invitationExpiresAt === null ? item.linkExpiresAt === null
         : Number.isSafeInteger(invitationExpiresAt) && Number(invitationExpiresAt) === (item.linkExpiresAt ?? Number(createdAt) + TTL)));
       requireValid((consumedAt === undefined && consumedBy === undefined) || (Number.isSafeInteger(consumedAt) && identity(consumedBy)));
       requireValid(item.subjects === undefined || item.reusable === true && Array.isArray(item.subjects) && item.subjects.length <= 10000 && item.subjects.every(identity) && new Set(item.subjects).size === item.subjects.length);
     }
-    return data.invitations as unknown as Invitation[];
+    this.cachedInvitations = data.invitations as unknown as Invitation[];
+    this.cachedReusableHashes = reusableHashes;
+    this.cachedToken = nextToken;
+    return { invitations: this.cachedInvitations, reusableHashes: this.cachedReusableHashes };
+  }
+  private read(): Invitation[] {
+    return structuredClone(this.readCached().invitations);
   }
   private save(invitations: Invitation[]) {
-    mkdirSync(dirname(this.options.filePath), { recursive: true, mode: 0o700 });
-    const temporary = `${this.options.filePath}.${randomUUID()}.tmp`; let fd: number | undefined;
-    try {
-      fd = openSync(temporary, 'wx', 0o600);
-      writeFileSync(fd, JSON.stringify({ version: 1, serviceId: this.options.serviceId, invitations }, null, 2));
-      fsyncSync(fd); closeSync(fd); fd = undefined; renameSync(temporary, this.options.filePath);
-    } finally { if (fd !== undefined) closeSync(fd); try { unlinkSync(temporary); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
+    writeSqliteValue(this.options.filePath, { version:1, serviceId:this.options.serviceId, invitations });
+    this.cachedToken = null;
+    this.mutationSeq++;
   }
   listPending(): PendingInvitation[] {
     const now = this.now();

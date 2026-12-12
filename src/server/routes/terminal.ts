@@ -1,3 +1,4 @@
+import { readSqliteValue, writeSqliteValue, removeSqliteValue, readStateSnapshot } from '../utils/sqliteValue.js';
 import { WorkspaceStore } from '../workspaces/store.js';
 import { WorkspaceRunner, workspaceRoutes } from '../workspaces/routes.js';
 import { watchAtomicFile } from '../utils/watchAtomicFile.js';
@@ -27,6 +28,7 @@ import { getSessionPresentation } from '../utils/sessionDisplayName.js';
 import { integrationError } from '../agent/integrationStore.js';
 import { assertNativeResumeAvailable, collectNativeResumeOwnerCandidates, type ShellVerificationFailure } from '../agent/nativeResumeOwner.js';
 import { nativeIdentityDirectory, readNativeProcessIdentity, readCodexProcessIdentity, resolveProfileNativeIdentity, type NativeProcessIdentityConfig } from '../agent/nativeProcessIdentity.js';
+import { antigravityPresenceDir, readAntigravityConversationTitle } from '../agent/antigravityMetadata.js';
 import { hasUniqueForegroundResumeGroup, readForegroundResumeIdentity } from '../agent/foregroundResumeIdentity.js';
 import { closeSessionRuntime, foregroundProcessInstance, processStartIdentity, type SessionCloseTarget } from '../agent/sessionManagement.js';
 import { releaseSessionRuntime } from '../agent/sessionLifecycle.js';
@@ -40,7 +42,7 @@ import { TmuxControlTerminal } from '../utils/tmuxControlTerminal.js';
 import { PtySpawnBackoff, PtySpawnDeferredError } from '../utils/ptySpawnBackoff.js';
 import { collaborationGroupRoutes } from '../agent/collaborationGroupRoutes.js';
 import { TerminalClientAttachment } from '../utils/terminalClientAttachment.js';
-import { filterTerminalVersionReplies, TerminalVersionReplies } from '../utils/terminalVersionReplies.js';
+import { filterTerminalVersionReplies } from '../utils/terminalVersionReplies.js';
 import { TerminalMouseInput } from '../utils/terminalMouseInput.js';
 import { TerminalPasteBuffer } from '../utils/terminalPasteBuffer.js';
 import { SharedSessionSampler, SharedSnapshotCache, type SampleEvent } from '../utils/sharedSampling.js';
@@ -91,6 +93,8 @@ import {
   setNewSessionAgentSlugSetting,
   getRunningSessionButtonEnabledSetting,
   getAttentionButtonEnabledSetting,
+  getWorkspacesEnabledSetting,
+  getTodosEnabledSetting,
   getCollaborationPanelsSetting,
   setCollaborationPanelSetting,
   getAndroidPanelSetting,
@@ -103,6 +107,8 @@ import {
   setServiceSwitcherExpandedSetting,
   setRunningSessionButtonEnabledSetting,
   setAttentionButtonEnabledSetting,
+  setWorkspacesEnabledSetting,
+  setTodosEnabledSetting,
   getFileSortModesSetting,
   getHideGitIgnoredRootsSetting,
   getGitIgnoreExceptionsSetting,
@@ -144,6 +150,7 @@ import {
   inferResumeSessionId,
   getPluginNativeIdentityConfig,
   getPluginResumeConfig,
+  buildAgentYoloCommand,
   listAgents,
   type AgentInfo,
 } from '../agent/registry.js';
@@ -158,7 +165,6 @@ import {
   type AgentStatusTone,
 } from '../agent/session.js';
 import {
-  canRestoreDeadAgentShell,
   isConfirmedAgentResumeProcess,
   normalizePersistedAgentResumeInfo,
   type PersistedAgentResumeInfo,
@@ -171,9 +177,8 @@ import { configuredTmuxRecoveryConcurrency, TmuxRecoveryOperationStore, type Tmu
 import { assessAgentResourceBudget, collectHostResourceSnapshot, configuredAgentResourceBudget, getVeymuxOwnedAgentSessionIds } from '../utils/hostResources.js';
 import { AutomationStore, normalizeAutomationSchedule, type AgentAutomation } from '../agent/automationStore.js';
 import { writeBracketedPrompt, canDeliverPromptToAgent } from '../agent/promptDelivery.js';
-import { buildBracketedPasteBytes } from '../agent/promptDelivery.js';
 import { serializeTerminalInput } from '../agent/terminalInput.js';
-import { probeTerminalReadiness, type InputCheckResult } from '../agent/terminalReadinessProbe.js';
+import { type InputCheckResult } from '../agent/terminalReadinessProbe.js';
 import { probeTmuxReadiness } from '../agent/tmuxReadinessProbe.js';
 import { captureTerminalInputGuard, captureRuntimeInputGuard, waitAndWriteTerminalInput, type TerminalInputGuard, type PromptWriteProgress } from '../agent/terminalInput.js';
 import { createSessionStatePersistence, mergeSessionLaunchState, type LaunchStateChange } from '../agent/sessionLaunchState.js';
@@ -294,34 +299,11 @@ const collaborationDeliveryWorker = new CollaborationDeliveryWorker({
 });
 const sessionSearchStore = new SessionSearchStore(`${VEYMUX_DIR}/session-search`);
 const nativeSessionSearch = new NativeSessionSearch(`${VEYMUX_DIR}/session-search/native`);
-let atomicJsonWriteSequence = 0;
-
-async function readJsonFileIfExists<T>(filePath: string): Promise<T | null> {
-  try {
-    const raw = await fs.promises.readFile(filePath, 'utf-8');
-    return JSON.parse(raw) as T;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
-  }
+async function readStateIfExists<T>(filePath: string): Promise<T | null> {
+  return readSqliteValue<T>(filePath);
 }
-
-async function writeJsonFile(filePath: string, value: unknown): Promise<void> {
-  await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
-  const temporaryPath = `${filePath}.${process.pid}.${++atomicJsonWriteSequence}.tmp`;
-  let handle: fs.promises.FileHandle | null = null;
-  try {
-    handle = await fs.promises.open(temporaryPath, 'w');
-    await handle.writeFile(JSON.stringify(value, null, 2), 'utf-8');
-    await handle.sync();
-    await handle.close();
-    handle = null;
-    await fs.promises.rename(temporaryPath, filePath);
-  } catch (error) {
-    await handle?.close().catch(() => undefined);
-    await fs.promises.rm(temporaryPath, { force: true }).catch(() => undefined);
-    throw error;
-  }
+async function writeState(filePath: string, value: unknown): Promise<void> {
+  writeSqliteValue(filePath, value);
 }
 
 // Veymux metadata constants used to populate tmux user options
@@ -359,14 +341,16 @@ const TERMINAL_STREAM_EPOCH = crypto.randomUUID();
 // Sessions where copy-mode -e just auto-exited at the bottom.
 // Prevents immediate re-entry on subsequent scroll-down commands.
 const exitedAtBottom = new Set<string>();
+const exitingTerminalSessions = new WeakSet<TerminalSession>();
 
 
 type TerminalMode = 'shell' | 'tmux';
 
 interface PtyProcess {
   onPaneOutput?(handler: (data: string, pane: string) => void): { dispose(): void };
+  onSizeChanged?(handler: (size: { cols: number; rows: number }) => void): { dispose(): void };
   switchSession?(target: string): Promise<void>;
-  createDisplay?(cols: number, rows: number): ReturnType<TmuxControlTerminal['createDisplay']>;
+  createDisplay?(cols?: number, rows?: number): ReturnType<TmuxControlTerminal['createDisplay']>;
   resizeAsync?(cols: number, rows: number): Promise<void>;
   onData(handler: (data: string) => void): { dispose: () => void };
   onExit(handler: (event: { exitCode: number; signal: number | null }) => void): { dispose: () => void };
@@ -382,7 +366,7 @@ interface TerminalSession {
   ptyProcess: PtyProcess;
   ptyBackend: string;
   cwd: string;
-  mode: TerminalMode;
+  mode: 'tmux';
   tmuxSessionName: string | null;
   // 当前 pty 真实尺寸：每次 resize 后更新并广播给所有 ws client，让其他
   // 客户端的 lastServerSize 跟服务端事实保持一致，避免多端切换时用陈旧
@@ -866,6 +850,10 @@ const npmAutoUpdateManager = new VeymuxAutoUpdateManager({
 npmAutoUpdateManager.start();
 
 async function flushClientStateBroadcast(): Promise<void> {
+  if (controlClients.size === 0) {
+    lastBroadcastClientStateSignature = null;
+    return;
+  }
   if (broadcastClientStateInFlight) {
     broadcastClientStateNeedsRerun = true;
     return;
@@ -948,7 +936,7 @@ function deduplicateGlobalSessions(sessions: PersistedClientSession[]): Persiste
 
 async function migrateFromClientStatesFile(): Promise<GlobalSessionState | null> {
   try {
-    const data = await readJsonFileIfExists<Record<string, { sessions: unknown[] }>>(CLIENT_STATES_FILE);
+    const data = await readStateIfExists<Record<string, { sessions: unknown[] }>>(CLIENT_STATES_FILE);
     if (!data) return null;
     const allSessions: PersistedClientSession[] = [];
     for (const state of Object.values(data)) {
@@ -986,7 +974,7 @@ async function loadGlobalSessionStateFromDisk(reload = false): Promise<void> {
 
 async function loadTmuxRecoveryStateFromDisk(): Promise<void> {
   try {
-    const data = await readJsonFileIfExists<{
+    const data = await readStateIfExists<{
       lastServerPid?: unknown;
       incident?: unknown;
       dismissedSessionIds?: unknown; runtimeLostSessionIds?: unknown;
@@ -1010,7 +998,7 @@ async function loadTmuxRecoveryStateFromDisk(): Promise<void> {
 
 async function persistTmuxRecoveryState(): Promise<void> {
   try {
-    await writeJsonFile(TMUX_RECOVERY_STATE_FILE, tmuxRecoveryState);
+    await writeState(TMUX_RECOVERY_STATE_FILE, tmuxRecoveryState);
   } catch (error) {
     console.warn('[tmux-recovery] Failed to persist recovery state:', getErrorMessage(error));
   }
@@ -1043,7 +1031,7 @@ async function watchGlobalSessionStateFile(): Promise<void> {
     const dir = path.dirname(GLOBAL_SESSION_STATE_FILE);
     await fs.promises.mkdir(dir, { recursive: true });
     globalSessionStateWatcher?.close();
-    globalSessionStateWatcher = watchAtomicFile(GLOBAL_SESSION_STATE_FILE,
+    globalSessionStateWatcher = watchAtomicFile(`${GLOBAL_SESSION_STATE_FILE}.sqlite`,
       () => { void reloadGlobalSessionStateFromDisk('watch'); }, {
         debounceMs: 120,
         onFallback: error => reportFailure('[session-persist] Native watch unavailable; polling global state:', error),
@@ -1055,7 +1043,7 @@ async function watchGlobalSessionStateFile(): Promise<void> {
 
 const globalSessionStatePersistence = createSessionStatePersistence(() => globalSessionState,
   async () => {
-    const data = await readJsonFileIfExists<GlobalSessionState>(GLOBAL_SESSION_STATE_FILE);
+    const data = await readStateIfExists<GlobalSessionState>(GLOBAL_SESSION_STATE_FILE);
     if (!data) return null;
     return {
       sessions: deduplicateGlobalSessions((data.sessions || []).map(s => normalizePersistedClientSession(s))
@@ -1063,7 +1051,7 @@ const globalSessionStatePersistence = createSessionStatePersistence(() => global
       updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : Date.now(),
     };
   },
-  snapshot => writeJsonFile(GLOBAL_SESSION_STATE_FILE, snapshot),
+  snapshot => writeState(GLOBAL_SESSION_STATE_FILE, snapshot),
   state => { globalSessionState = state; });
 const writeGlobalSessionState = globalSessionStatePersistence.write;
 function schedulePersistGlobalState(): void {
@@ -1100,8 +1088,8 @@ function flushPersistAndExit(): void {
   }
   try {
     fs.mkdirSync(VEYMUX_DIR, { recursive: true });
-    fs.writeFileSync(GLOBAL_SESSION_STATE_FILE, JSON.stringify(globalSessionState, null, 2), 'utf-8');
-    fs.writeFileSync(TMUX_RECOVERY_STATE_FILE, JSON.stringify(tmuxRecoveryState, null, 2), 'utf-8');
+    writeSqliteValue(GLOBAL_SESSION_STATE_FILE, globalSessionState);
+    writeSqliteValue(TMUX_RECOVERY_STATE_FILE, tmuxRecoveryState);
   } catch { /* best effort */ }
 }
 let shuttingDown = false;
@@ -1138,7 +1126,7 @@ void (async () => {
     } catch (error) { if (isTmuxServerMissingMessage(getErrorMessage(error))) return new Set<string>(); throw error; }
   }, message => console.warn(message));
   await sampleTmuxRecoveryHealth();
-  tmuxRecoveryHealthTimer = setInterval(() => void sampleTmuxRecoveryHealth(), 15_000);
+  tmuxRecoveryHealthTimer = setInterval(() => void sampleTmuxRecoveryHealth(), 60_000);
   tmuxRecoveryHealthTimer.unref?.();
   // Delivery needs the loaded inventory, not optional PTY adoption/metadata backfill.
   // Those steps must not leave durable messages without a background scheduler.
@@ -1257,7 +1245,7 @@ async function backfillPersistedTmuxMetadata(): Promise<void> {
 // ── end persistence ──
 
 // ── Toolbar presets persistence (shared across all clients) ──
-// Stored as a single JSON document at ~/.veymux/toolbar-presets.json.
+// Stored as structured SQLite state; the legacy JSON is migration input.
 // The schema is intentionally opaque to the server: it just round-trips
 // `presets` (array) and `version` (number) so the client owns all merge /
 // upgrade logic. The whole document is global (not keyed by clientId) so
@@ -1273,7 +1261,7 @@ let persistToolbarPresetsTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function loadToolbarPresetsFromDisk(): Promise<void> {
   try {
-    const parsed = await readJsonFileIfExists<Partial<ToolbarPresetsDoc>>(TOOLBAR_PRESETS_FILE);
+    const parsed = await readStateIfExists<Partial<ToolbarPresetsDoc>>(TOOLBAR_PRESETS_FILE);
     if (parsed) {
       toolbarPresetsDoc = {
         version: typeof parsed.version === 'number' ? parsed.version : 0,
@@ -1289,7 +1277,7 @@ async function loadToolbarPresetsFromDisk(): Promise<void> {
 async function persistToolbarPresetsNow(): Promise<void> {
   if (!toolbarPresetsDoc) return;
   try {
-    await writeJsonFile(TOOLBAR_PRESETS_FILE, toolbarPresetsDoc);
+    await writeState(TOOLBAR_PRESETS_FILE, toolbarPresetsDoc);
   } catch (error) {
     console.warn('[toolbar-presets] Failed to persist:', getErrorMessage(error));
   }
@@ -1307,7 +1295,6 @@ void loadToolbarPresetsFromDisk();
 // 以下常量从 config.ts getter 读取，不再直接读 process.env
 const TERMINAL_IDLE_TIMEOUT = TERMINAL.idleTimeout;
 const CLEANUP_INTERVAL = TERMINAL.cleanupInterval;
-const RECONNECT_SCROLLBACK = TERMINAL.reconnectScrollback;
 const TMUX_POLL_INTERVAL = parseInt(process.env.TMUX_POLL_INTERVAL || '500', 10);
 const ACTIVE_PROGRAM_POLL_INTERVAL = parseInt(process.env.TERMINAL_ACTIVE_PROGRAM_POLL_INTERVAL || '1200', 10);
 const TMUX_LAYOUT_CACHE_TTL_MS = Math.max(TMUX_POLL_INTERVAL, 1000);
@@ -1315,94 +1302,6 @@ const PROCESS_SNAPSHOT_CACHE_TTL_MS = Math.max(ACTIVE_PROGRAM_POLL_INTERVAL, 250
 const FLOW_CONTROL_PAUSE_LEASE_MS = TERMINAL.flowControlPauseLeaseMs;
 const TMUX_DELIMITER = '\x1f';
 const VEYMUX_TMUX_HISTORY_LIMIT = TMUX.historyLimit;
-// 输出历史缓冲区（限制大小）
-const MAX_HISTORY_SIZE = 100 * 1024; // 100KB per session
-// 给每个 chunk 加单调递增 seq，用于短线重连时按需补发增量。
-interface HistoryChunk { seq: number; data: string }
-const sessionHistory = new Map<string, { chunks: HistoryChunk[]; size: number; nextSeq: number }>();
-
-function addToHistory(sessionId: string, data: string): number {
-  let history = sessionHistory.get(sessionId);
-  if (!history) {
-    history = { chunks: [], size: 0, nextSeq: 1 };
-    sessionHistory.set(sessionId, history);
-  }
-  const seq = history.nextSeq++;
-  history.chunks.push({ seq, data });
-  history.size += data.length;
-
-  // 超出限制时移除最旧的 chunk
-  while (history.size > MAX_HISTORY_SIZE && history.chunks.length > 0) {
-    const removed = history.chunks.shift();
-    if (removed) {
-      history.size -= removed.data.length;
-    }
-  }
-  return seq;
-}
-
-function getHistory(sessionId: string): string[] {
-  const history = sessionHistory.get(sessionId);
-  return history ? history.chunks.map((c) => c.data) : [];
-}
-
-function clearHistory(sessionId: string): void {
-  sessionHistory.delete(sessionId);
-}
-
-function getReconnectionHistory(sessionId: string): string[] {
-  const history = getHistory(sessionId);
-  if (RECONNECT_SCROLLBACK <= 0 || history.length <= RECONNECT_SCROLLBACK) {
-    return history;
-  }
-  return history.slice(-RECONNECT_SCROLLBACK);
-}
-
-// 取当前 history 的最大 seq；用于客户端首次 attach 后记录基线。
-function getHistoryLastSeq(sessionId: string): number {
-  const history = sessionHistory.get(sessionId);
-  return history ? history.nextSeq - 1 : 0;
-}
-
-// 短线重连：返回 sinceSeq 之后的所有 chunks（含 seq）。
-// 若 sinceSeq 落在已淘汰窗口之外，则需要发"超出窗口"标志，让前端走全量恢复。
-function getHistorySince(sessionId: string, sinceSeq: number): {
-  chunks: HistoryChunk[];
-  lastSeq: number;
-  outOfWindow: boolean;
-} {
-  const history = sessionHistory.get(sessionId);
-  if (!history) {
-    return { chunks: [], lastSeq: 0, outOfWindow: false };
-  }
-  const lastSeq = history.nextSeq - 1;
-  if (sinceSeq <= 0) {
-    // 客户端没有基线，按 RECONNECT_SCROLLBACK 截断。
-    const chunks = RECONNECT_SCROLLBACK > 0 && history.chunks.length > RECONNECT_SCROLLBACK
-      ? history.chunks.slice(-RECONNECT_SCROLLBACK)
-      : history.chunks.slice();
-    return { chunks, lastSeq, outOfWindow: false };
-  }
-  if (sinceSeq > lastSeq) {
-    return { chunks: history.chunks.slice(), lastSeq, outOfWindow: true };
-  }
-  if (sinceSeq === lastSeq) {
-    return { chunks: [], lastSeq, outOfWindow: false };
-  }
-  const oldestSeq = history.chunks.length > 0 ? history.chunks[0].seq : history.nextSeq;
-  if (sinceSeq < oldestSeq - 1) {
-    // 客户端基线已被淘汰，需要全量重放可见窗口。
-    const chunks = RECONNECT_SCROLLBACK > 0 && history.chunks.length > RECONNECT_SCROLLBACK
-      ? history.chunks.slice(-RECONNECT_SCROLLBACK)
-      : history.chunks.slice();
-    return { chunks, lastSeq, outOfWindow: true };
-  }
-  // 正常增量：返回 seq > sinceSeq 的部分。
-  // 由于 chunks 按 seq 递增，可以二分；这里数据量有限直接 filter。
-  const chunks = history.chunks.filter((c) => c.seq > sinceSeq);
-  return { chunks, lastSeq, outOfWindow: false };
-}
-
 function normalizeMode(input: unknown): TerminalMode {
   return input === 'tmux' ? 'tmux' : 'shell';
 }
@@ -1743,11 +1642,9 @@ async function ensureBackendSessionForRecord(
   record: PersistedClientSession,
   options: { cwd?: string; cols?: number; rows?: number; termType?: string; allowDefaultCwd?: boolean } = {},
 ): Promise<{ backendSessionId: string; session: TerminalSession; cols: number; rows: number; changed: boolean }> {
+  if (record.mode !== 'tmux') throw new HttpStatusError(409, '普通终端模式已停用，请新建 tmux 会话', 'SHELL_MODE_RETIRED');
   const shouldOfferRecoveredAgent = Boolean(record.cwd && record.agentResume?.sessionId) && (
-    (record.mode === 'shell' && (!record.backendSessionId || !terminalSessions.has(record.backendSessionId)))
-    || (record.mode === 'tmux' && Boolean(
-      tmuxRecoveryState.incident?.affectedSessionIds.includes(record.sessionId)
-    ))
+    Boolean(tmuxRecoveryState.incident?.affectedSessionIds.includes(record.sessionId))
   );
   if (record.backendSessionId) {
     const existing = terminalSessions.get(record.backendSessionId);
@@ -2083,9 +1980,46 @@ function searchMetadataForRecord(record: PersistedClientSession, session?: Termi
   };
 }
 
+const searchMetadataCache = new WeakMap<TerminalSession, {
+  sessionsRef: PersistedClientSession[];
+  cwd: string | null;
+  program: string | null | undefined;
+  oscTitle: string | null;
+  promptState: string | null;
+  agent: TerminalSession['agent'];
+  nativeSessionId: string | null;
+  metadata: SessionSearchMetadata | null;
+}>();
+
 function searchMetadataForBackend(backendSessionId: string, session: TerminalSession): SessionSearchMetadata | null {
+  const cached = searchMetadataCache.get(session);
+  const program = session.activeProgram?.command;
+  const nativeSessionId = session.agentSession?.sessionId ?? null;
+  if (
+    cached &&
+    cached.sessionsRef === globalSessionState.sessions &&
+    cached.cwd === session.cwd &&
+    cached.program === program &&
+    cached.oscTitle === session.lastOscTitle &&
+    cached.promptState === session.lastPromptState &&
+    cached.agent === session.agent &&
+    cached.nativeSessionId === nativeSessionId
+  ) {
+    return cached.metadata;
+  }
   const record = globalSessionState.sessions.find(candidate => candidate.backendSessionId === backendSessionId);
-  return record ? searchMetadataForRecord(record, session) : null;
+  const metadata = record ? searchMetadataForRecord(record, session) : null;
+  searchMetadataCache.set(session, {
+    sessionsRef: globalSessionState.sessions,
+    cwd: session.cwd,
+    program,
+    oscTitle: session.lastOscTitle,
+    promptState: session.lastPromptState,
+    agent: session.agent,
+    nativeSessionId,
+    metadata,
+  });
+  return metadata;
 }
 
 async function beginAgentLaunchCheck(frontendSessionId: string, agentSlug: string, nativeSessionId: string | null = null,
@@ -2224,7 +2158,7 @@ async function runAgentAutomation(automation: AgentAutomation, req?: express.Req
       const opened = await openInventorySession(request, {
         name: automation.name,
         customName: true,
-        mode: automation.mode ?? 'shell',
+        mode: automation.mode ?? 'tmux',
         cwd: automation.cwd,
       });
       frontendSessionId = opened.session.sessionId;
@@ -2601,9 +2535,7 @@ async function refreshCollaborationAgentIdentity(
   freshProcess = false,
 ): Promise<void> {
   let activeProgram: TerminalSession['activeProgram'] = null;
-  if (session.mode === 'shell') {
-    activeProgram = freshProcess ? await detectShellActiveProgram(session, true) : await getCachedShellActiveProgram(backendSessionId, session);
-  } else if (session.tmuxSessionName) {
+  if (session.tmuxSessionName) {
     const layout = freshProcess ? await getTmuxLayout(session.tmuxSessionName) : await getCachedTmuxLayout(session.tmuxSessionName);
     if (freshProcess && process.platform === 'linux') await getProcessSnapshot(true);
     const activePane = getActivePaneFromLayout(layout);
@@ -2619,25 +2551,50 @@ async function refreshCollaborationAgentIdentity(
 }
 
 const codexIdentityReads = new WeakSet<TerminalSession>();
-async function discoverCodexSessionIdentity(backendSessionId: string, session: TerminalSession): Promise<void> {
+async function discoverCodexSessionIdentity(backendSessionId: string, session: TerminalSession): Promise<string | null> {
+  const slug = session.agent?.slug;
   const program = session.activeProgram;
-  if (session.agent?.slug !== 'codex' || !program?.processPid || codexIdentityReads.has(session)) return;
+  if ((slug !== 'codex' && slug !== 'antigravity') || !program?.processPid || codexIdentityReads.has(session)) return null;
   codexIdentityReads.add(session);
   try {
     const identity = await observeProgramNativeIdentity(session.agent, program);
-    if (session.activeProgram !== program || identity.failure || !identity.nativeId) return;
+    if (session.activeProgram !== program || identity.failure || !identity.nativeId) return null;
     const record = globalSessionState.sessions.find(candidate => candidate.backendSessionId === backendSessionId);
-    if (!record || terminalSessions.get(backendSessionId) !== session) return;
+    if (!record || terminalSessions.get(backendSessionId) !== session) return null;
     const state = session.agentSession;
     if (state) state.sessionId = identity.nativeId;
-    const launchArgv = splitCommandToArgv(program.rawArgs ?? 'codex');
-    if (record.agentResume?.slug === 'codex' && record.agentResume.sessionId === identity.nativeId
-      && JSON.stringify(record.agentResume.launchArgv) === JSON.stringify(launchArgv)) return;
-    upsertGlobalSessionRecord({ ...record, agentResume: {
-      slug: 'codex', sessionId: identity.nativeId, launchArgv, updatedAt: Date.now(),
-    } });
-    schedulePersistGlobalState();
-    broadcastAgentStatus(backendSessionId, session);
+    const launchArgv = splitCommandToArgv(program.rawArgs ?? (slug === 'antigravity' ? 'agy' : 'codex'));
+    let changed = false;
+    let nextRecord = record;
+    if (!(record.agentResume?.slug === slug && record.agentResume.sessionId === identity.nativeId
+      && JSON.stringify(record.agentResume.launchArgv) === JSON.stringify(launchArgv))) {
+      nextRecord = { ...nextRecord, agentResume: {
+        slug, sessionId: identity.nativeId, launchArgv, updatedAt: Date.now(),
+      } };
+      changed = true;
+    }
+    let resolvedNativeTitle: string | null = null;
+    if (slug === 'antigravity') {
+      const nativeTitle = readAntigravityConversationTitle(identity.nativeId);
+      if (nativeTitle) {
+        resolvedNativeTitle = nativeTitle;
+        if (session.lastOscTitle !== nativeTitle) {
+          session.lastOscTitle = nativeTitle;
+          broadcastEvent(backendSessionId, { type: 'shell-title', title: nativeTitle });
+        }
+        if (nextRecord.shellTitle !== nativeTitle) {
+          nextRecord = { ...nextRecord, shellTitle: nativeTitle };
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      upsertGlobalSessionRecord(nextRecord);
+      schedulePersistGlobalState();
+      broadcastAgentStatus(backendSessionId, session);
+      if (nextRecord.shellTitle !== record.shellTitle) broadcastClientState();
+    }
+    return resolvedNativeTitle;
   } finally { codexIdentityReads.delete(session); }
 }
 
@@ -2776,11 +2733,11 @@ async function integrationRecoveryOwnership(record: IntegrationSession) {
   for (const directory of directories) {
     if (!directory.isDirectory()) continue;
     const directoryPath = path.join(root, directory.name);
-    const sessions = await readJsonFileIfExists<{ sessions?: Array<{ session_id?: string; group_id?: string; principal_id?: string }> }>(path.join(directoryPath, 'integration-sessions.json'));
+    const sessions = await readStateSnapshot<{ sessions?: Array<{ session_id?: string; group_id?: string; principal_id?: string }> }>(path.join(directoryPath, 'integration-sessions.json'));
     for (const session of sessions?.sessions ?? []) if (session.session_id === record.session_id) {
       descriptorOwners.push({ sessionId: String(session.session_id), groupId: String(session.group_id ?? ''), principalId: String(session.principal_id ?? '') });
     }
-    const integrations = await readJsonFileIfExists<{ principals?: Array<{ id?: string; groupId?: string; revoked?: boolean }> }>(path.join(directoryPath, 'integrations.json'));
+    const integrations = await readStateSnapshot<{ principals?: Array<{ id?: string; groupId?: string; revoked?: boolean }> }>(path.join(directoryPath, 'integrations.json'));
     for (const principal of integrations?.principals ?? []) if (principal.id === record.principal_id) {
       principalOwners.push({ principalId: String(principal.id), groupId: String(principal.groupId ?? ''), revoked: principal.revoked === true });
     }
@@ -3103,7 +3060,6 @@ async function assertIntegrationNativeResumeAvailable(record: IntegrationSession
   const candidates = collectNativeResumeOwnerCandidates(globalSessionState.sessions, terminalSessions);
   await assertNativeResumeAvailable({ slug: record.agent_slug, nativeSessionId: record.agent_native_session_id! },
     own?.backendSessionId ?? null, candidates, async candidate => {
-      const backend = terminalSessions.get(candidate.backendSessionId);
       const tmuxSessionName = candidate.tmuxSessionName;
       // Duplicate inventory attachments to the original owned pane are not
       // another process; launchIntegrationTerminal verifies that pane again.
@@ -3131,12 +3087,7 @@ async function assertIntegrationNativeResumeAvailable(record: IntegrationSession
             shellFailure: shell.failure, pgid: shell.pgid, tpgid: shell.tpgid };
         }));
       }
-      if (!backend) return [];
-      const program = await detectShellActiveProgram(backend);
-      const agent = detectAgentFromCommand(program?.rawArgs ?? program?.command ?? '', agentCustomCommands());
-      return [{ confirmed: !!program && program.source !== 'unknown', agentSlug: agent?.slug ?? null,
-        nativeId: agent && program?.rawArgs ? inferResumeSessionId(agent, splitCommandToArgv(program.rawArgs)) : null,
-        program: program?.command ?? null, processSource: program?.source, argumentsObserved: !!program?.rawArgs }];
+      return [];
     });
 }
 async function launchIntegrationTerminal(record: IntegrationSession, restoring: boolean, prepared: (binding: CollaborationPaneBinding) => void,
@@ -3241,13 +3192,11 @@ export function prepareCollaborationTaskWorker(task: CollaborationTask, template
     const currentAgent = orchestrationSessionSnapshot(record).agent;
     const launchFile = path.join(path.dirname(workspace.cwd), `${path.basename(workspace.cwd)}.worker.json`);
     let launch: { sessionId: string; backendId: string } | null = null;
-    try { launch = JSON.parse(await fs.promises.readFile(launchFile, 'utf8')); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    try { launch = readSqliteValue<{sessionId:string;backendId:string}>(launchFile); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     if (!currentAgent && (!launch || launch.backendId !== opened.terminalSession.sessionId)) {
       const launchGuard = await beginAgentLaunchCheck(record.sessionId, launcher.slug);
       // Persist before typing: a retry must never type the launcher into a newly booted Agent's prompt.
-      const temporary = `${launchFile}.${process.pid}.tmp`;
-      await fs.promises.writeFile(temporary, JSON.stringify({ sessionId: record.sessionId, backendId: opened.terminalSession.sessionId }), { mode: 0o600 });
-      await fs.promises.rename(temporary, launchFile);
+      writeSqliteValue(launchFile, { sessionId:record.sessionId, backendId:opened.terminalSession.sessionId });
       await writeAutomaticTerminalPrompt(opened.session.sessionId, buildCollaborationSpawnCommand({ slug: launcher.slug, command: inheritedProfile?.command ?? launcher.command }), undefined, launchGuard);
     }
     const group = collaborationStore.getGroup(task.groupId);
@@ -3855,44 +3804,50 @@ async function buildSessionInventory(): Promise<SessionInventory> {
 
   const liveTmuxByName = new Map(refreshedTmuxSessions.map((session) => [session.name, session]));
   let synchronizedPersistedFields = false;
-  globalSessionState = {
-    sessions: globalSessionState.sessions.map((session) => {
-      let next = session;
+  const nextPersistedSessions = globalSessionState.sessions.map((session) => {
+    let next = session;
 
-      // CLI 侧改了 @veymux-friendly-name → 反向同步进持久化记录（tmux 限定）。
-      if (next.mode === 'tmux' && next.tmuxSessionName) {
-        const friendlyName = liveTmuxByName.get(next.tmuxSessionName)?.friendlyName?.trim();
-        if (friendlyName && !(next.customName === true && next.name === friendlyName)) {
-          next = { ...next, name: friendlyName, customName: true };
-          synchronizedPersistedFields = true;
-        }
+    // CLI 侧改了 @veymux-friendly-name → 反向同步进持久化记录（tmux 限定）。
+    if (next.mode === 'tmux' && next.tmuxSessionName) {
+      const friendlyName = liveTmuxByName.get(next.tmuxSessionName)?.friendlyName?.trim();
+      if (friendlyName && !(next.customName === true && next.name === friendlyName)) {
+        next = { ...next, name: friendlyName, customName: true };
+        synchronizedPersistedFields = true;
       }
+    }
 
-      // 展示名数据（程序 / 目录 / 终端标题）回写:last-known 持久化，
-      // server 重启 / backend 掉线后 inventory hint 仍能给出上次的值。
-      // live 值只以非空覆盖——检测空窗(null)不抹掉已存结果。
-      const backend = next.backendSessionId ? terminalSessions.get(next.backendSessionId) : undefined;
-      const tmuxMeta = next.tmuxSessionName ? liveTmuxByName.get(next.tmuxSessionName) : undefined;
-      const liveProgram = backend?.activeProgram?.command ?? tmuxMeta?.program ?? null;
-      const liveCwd = backend?.cwd ?? tmuxMeta?.cwd ?? null;
-      const liveShellTitle = tmuxMeta?.shellTitle ?? backend?.lastOscTitle ?? null;
-      if (liveProgram && liveProgram !== (next.activeProgram ?? null)) {
-        next = { ...next, activeProgram: liveProgram };
-        synchronizedPersistedFields = true;
-      }
-      if (liveCwd && liveCwd !== (next.cwd ?? null)) {
-        next = { ...next, cwd: liveCwd };
-        synchronizedPersistedFields = true;
-      }
-      if (liveShellTitle && liveShellTitle !== (next.shellTitle ?? null)) {
-        next = { ...next, shellTitle: liveShellTitle };
-        synchronizedPersistedFields = true;
-      }
-      return next;
-    }),
-    updatedAt: synchronizedPersistedFields ? Date.now() : globalSessionState.updatedAt,
-  };
+    // 展示名数据（程序 / 目录 / 终端标题）回写:last-known 持久化，
+    // server 重启 / backend 掉线后 inventory hint 仍能给出上次的值。
+    // live 值只以非空覆盖——检测空窗(null)不抹掉已存结果。
+    const backend = next.backendSessionId ? terminalSessions.get(next.backendSessionId) : undefined;
+    const tmuxMeta = next.tmuxSessionName ? liveTmuxByName.get(next.tmuxSessionName) : undefined;
+    const liveProgram = backend?.activeProgram?.command ?? tmuxMeta?.program ?? null;
+    const liveCwd = backend?.cwd ?? tmuxMeta?.cwd ?? null;
+    const rawLiveShellTitle = tmuxMeta?.shellTitle ?? backend?.lastOscTitle ?? null;
+    const hostTitle = typeof VEYMUX_HOST === 'string' ? VEYMUX_HOST : null;
+    const liveShellTitle = rawLiveShellTitle && rawLiveShellTitle !== hostTitle ? rawLiveShellTitle : null;
+    if (liveProgram && liveProgram !== (next.activeProgram ?? null)) {
+      next = { ...next, activeProgram: liveProgram };
+      synchronizedPersistedFields = true;
+    }
+    if (liveCwd && liveCwd !== (next.cwd ?? null)) {
+      next = { ...next, cwd: liveCwd };
+      synchronizedPersistedFields = true;
+    }
+    if (liveShellTitle && liveShellTitle !== (next.shellTitle ?? null)) {
+      next = { ...next, shellTitle: liveShellTitle };
+      synchronizedPersistedFields = true;
+    } else if (!liveShellTitle && hostTitle && next.shellTitle === hostTitle) {
+      next = { ...next, shellTitle: null };
+      synchronizedPersistedFields = true;
+    }
+    return next;
+  });
   if (synchronizedPersistedFields) {
+    globalSessionState = {
+      sessions: nextPersistedSessions,
+      updatedAt: Date.now(),
+    };
     schedulePersistGlobalState();
   }
 
@@ -3910,7 +3865,8 @@ async function buildSessionInventory(): Promise<SessionInventory> {
     const tmuxMeta = session.tmuxSessionName ? liveTmuxByName.get(session.tmuxSessionName) : undefined;
     const activeProgram = backend?.activeProgram?.command ?? tmuxMeta?.program ?? session.activeProgram ?? null;
     const cwd = backend?.cwd ?? tmuxMeta?.cwd ?? session.cwd ?? null;
-    const shellTitle = backend?.lastOscTitle ?? tmuxMeta?.shellTitle ?? session.shellTitle ?? null;
+    const rawShellTitle = backend?.lastOscTitle ?? tmuxMeta?.shellTitle ?? session.shellTitle ?? null;
+    const shellTitle = rawShellTitle && (typeof VEYMUX_HOST !== 'string' || rawShellTitle !== VEYMUX_HOST) ? rawShellTitle : null;
     // Identity is available without opening a terminal stream. Use foreground
     // argv for interpreter/wrapper launches, and resume identity at shell prompts.
     const foregroundAgent = (backend ? detectSessionAgent(backend) : null)
@@ -3937,7 +3893,7 @@ async function buildSessionInventory(): Promise<SessionInventory> {
           && session.cwd
           && session.agentResume?.sessionId
         ))
-        || (session.mode === 'shell' && canRestoreDeadAgentShell(session))
+
       ),
       activeProgram,
       cwd,
@@ -4389,11 +4345,39 @@ function detectSessionAgent(session: TerminalSession): AgentInfo | null {
 }
 
 const autoTitlePending = new Set<string>();
+const autoTitleLastCheckAt = new WeakMap<TerminalSession, number>();
+const AUTO_TITLE_CHECK_THROTTLE_MS = 500;
 
 function appendAutoTitleContext(sessionId: string, session: TerminalSession, data: string, schedule: boolean): void {
+  // Plain-shell tmux sessions or agents outside autoRenameAgents do not use
+  // autoTitleTerminal (non-tmux sessions still feed it for collaboration snapshot fallback).
+  if (session.mode === 'tmux' && (!session.agent || !getAutoRenameAgentsSetting().includes(session.agent.slug))) {
+    return;
+  }
+  const needsLongRunningCheck =
+    schedule &&
+    session.autoTitleLongRunningTimer === null &&
+    !session.autoTitleGeneratedMidTurn &&
+    session.agent !== null &&
+    isLongRunningAutoTitleTurnEligible(
+      session.agentSession?.status,
+      session.autoTitleObservedPrompt,
+      session.autoTitleTurnActive,
+    );
+  if (!needsLongRunningCheck) {
+    session.autoTitleTerminal.write(data);
+    return;
+  }
+  const now = Date.now();
+  const lastCheck = autoTitleLastCheckAt.get(session) ?? 0;
+  if (now - lastCheck < AUTO_TITLE_CHECK_THROTTLE_MS) {
+    session.autoTitleTerminal.write(data);
+    return;
+  }
+  autoTitleLastCheckAt.set(session, now);
   session.autoTitleTerminal.write(data, (rendered) => {
     session.autoTitleContext = rendered;
-    if (schedule) maybeScheduleLongRunningAutoTitle(sessionId, session);
+    maybeScheduleLongRunningAutoTitle(sessionId, session);
   });
 }
 
@@ -4885,6 +4869,21 @@ function applyAgentSignals(
       if (event.promptPayload) appendAutoTitlePromptPayload(session, event.promptPayload);
     }
     applyAgentEvent(state, event);
+    if ((event.agent ?? session.agent)?.slug === 'antigravity' && state.sessionId) {
+      const nativeTitle = readAntigravityConversationTitle(state.sessionId);
+      if (nativeTitle) {
+        if (session.lastOscTitle !== nativeTitle) {
+          session.lastOscTitle = nativeTitle;
+          broadcastEvent(sessionId, { type: 'shell-title', title: nativeTitle });
+        }
+        const record = globalSessionState.sessions.find((item) => item.backendSessionId === sessionId);
+        if (record && record.shellTitle !== nativeTitle) {
+          upsertGlobalSessionRecord({ ...record, shellTitle: nativeTitle });
+          schedulePersistGlobalState();
+          broadcastClientState();
+        }
+      }
+    }
     if (event.kind === 'stop') {
       cancelLongRunningAutoTitle(session);
       session.autoTitleTurnActive = false;
@@ -5116,7 +5115,7 @@ let chatProgramNames = new Set<string>();
 
 async function loadProgramDetectionFromDisk(): Promise<ProgramDetectionConfig> {
   try {
-    const parsed = await readJsonFileIfExists<Partial<ProgramDetectionConfig>>(PROGRAM_DETECTION_FILE);
+    const parsed = await readStateIfExists<Partial<ProgramDetectionConfig>>(PROGRAM_DETECTION_FILE);
     if (!parsed) return { ...DEFAULT_PROGRAM_DETECTION };
     return {
       genericProgramNames: Array.isArray(parsed.genericProgramNames) ? parsed.genericProgramNames : DEFAULT_PROGRAM_DETECTION.genericProgramNames,
@@ -5144,7 +5143,7 @@ function applyProgramDetectionConfig(config: ProgramDetectionConfig): void {
 }
 
 async function saveProgramDetectionToDisk(config: ProgramDetectionConfig): Promise<void> {
-  await writeJsonFile(PROGRAM_DETECTION_FILE, config);
+  await writeState(PROGRAM_DETECTION_FILE, config);
   applyProgramDetectionConfig(config);
 }
 
@@ -5182,7 +5181,6 @@ interface TmuxProcessSnapshotRow extends TmuxProcessRow {
 let processSnapshot: { rows: TmuxProcessSnapshotRow[]; fetchedAt: number } | null = null;
 let processSnapshotPromise: Promise<TmuxProcessSnapshotRow[]> | null = null;
 const ttyProcessSnapshots = new SharedSnapshotCache<string, TmuxProcessRow[]>(PROCESS_SNAPSHOT_CACHE_TTL_MS, 256, 1000);
-const shellProgramSnapshots = new SharedSnapshotCache<string, TerminalSession['activeProgram']>(ACTIVE_PROGRAM_POLL_INTERVAL, 256, 1000);
 
 function parseProcessSnapshot(stdout: string): TmuxProcessSnapshotRow[] {
   return stdout
@@ -5241,8 +5239,9 @@ async function resolveTmuxPaneProgram(pane: TmuxPane, requireArgs = false, refre
   const isShell = commandKey ? shellNamesBackend.has(commandKey) : false;
   // If pane command is NOT a shell but also too generic (e.g. "node"), also try
   const isGeneric = commandKey ? genericProgramNames.has(commandKey) : false;
+  const needsNativeIdentity = commandKey === 'agy' || commandKey === 'antigravity';
 
-  if (!isShell && !isGeneric && !requireArgs) {
+  if (!isShell && !isGeneric && !requireArgs && !needsNativeIdentity) {
     // Non-shell, non-generic command — pane_current_command is good enough
     return { command, source: 'tmux-pane', rawArgs: null };
   }
@@ -5285,7 +5284,7 @@ async function resolveTmuxPaneProgram(pane: TmuxPane, requireArgs = false, refre
 
     const selected = selectTmuxForegroundProgram({
       panePid: pane.pid,
-      includePaneProcess: requireArgs,
+      includePaneProcess: requireArgs || needsNativeIdentity,
       rows,
       shellNames: shellNamesBackend,
       genericProgramNames,
@@ -5308,9 +5307,14 @@ async function observeProgramNativeIdentity(agent: AgentInfo | null, program: {
 } | null, override?: NativeProcessIdentityConfig): Promise<{ nativeId: string | null; source: 'argv' | 'linux-flock-owner' | null;
   failure: 'NATIVE_SESSION_IDENTITY_CONFLICT' | 'NATIVE_SESSION_IDENTITY_AMBIGUOUS' | 'NATIVE_SESSION_PROCESS_CHANGED' | 'NATIVE_SESSION_OWNERSHIP_UNCONFIRMED' | null }> {
   const fromArgs = agent && program?.rawArgs ? inferResumeSessionId(agent, splitCommandToArgv(program.rawArgs)) : null;
-  const config = agent ? override ?? getPluginNativeIdentityConfig(agent.slug) ?? (agent.slug === 'codex' ? { kind: 'linux-flock-owner' as const, directory: path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'thread-writer-locks') } : undefined) : undefined;
+  const builtinLockDir = agent?.slug === 'codex'
+    ? path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'thread-writer-locks')
+    : agent?.slug === 'antigravity'
+      ? antigravityPresenceDir()
+      : null;
+  const config = agent ? override ?? getPluginNativeIdentityConfig(agent.slug) ?? (builtinLockDir ? { kind: 'linux-flock-owner' as const, directory: builtinLockDir } : undefined) : undefined;
   if (config && program?.processPid) {
-    const proof = agent?.slug === 'codex' && !override && !getPluginNativeIdentityConfig(agent.slug)
+    const proof = builtinLockDir && !override && !getPluginNativeIdentityConfig(agent!.slug)
       ? await readCodexProcessIdentity(program.processPid, config.directory, program.processComm, program.rawArgs ?? undefined)
       : await readNativeProcessIdentity(program.processPid, config, program.processComm, program.rawArgs ?? undefined);
     if (proof.outcome === 'ambiguous' || proof.outcome === 'process_changed' || proof.outcome === 'unconfirmed') return { nativeId: null, source: null,
@@ -5370,6 +5374,17 @@ function getCwdFromTmuxLayout(layout: TmuxLayout): string | null {
   return activePane?.currentPath || null;
 }
 
+async function resolveAntigravityNativeTitle(
+  resolved: { command: string | null; rawArgs: string | null; processPid?: number; processComm?: string } | null,
+  program: string | null,
+): Promise<string | null> {
+  const agent = detectAgentFromCommand(resolved?.rawArgs ?? program ?? '', agentCustomCommands());
+  if (agent?.slug !== 'antigravity') return null;
+  const identity = await observeProgramNativeIdentity(agent, resolved);
+  if (identity.failure || !identity.nativeId) return null;
+  return readAntigravityConversationTitle(identity.nativeId);
+}
+
 async function resolveLiveTmuxMetadata(tmuxSessionName: string, cached = false, freshProcess = false): Promise<(TmuxRuntimeMetadata & { shellTitle: string | null; foregroundProgram: string | null }) | null> {
   const layout = cached ? await getCachedTmuxLayout(tmuxSessionName) : await getTmuxLayout(tmuxSessionName);
   const activePane = getActivePaneFromLayout(layout);
@@ -5381,6 +5396,12 @@ async function resolveLiveTmuxMetadata(tmuxSessionName: string, cached = false, 
   const fallback = getActiveProgramFromTmuxLayout(layout);
   const program = resolved?.command ?? fallback?.command ?? null;
   const cwd = getCwdFromTmuxLayout(layout);
+  const nativeTitle = typeof resolveAntigravityNativeTitle === 'function'
+    ? await resolveAntigravityNativeTitle(resolved, program)
+    : null;
+  const paneTitle = activePane.title && (typeof VEYMUX_HOST !== 'string' || activePane.title !== VEYMUX_HOST)
+    ? activePane.title
+    : null;
   return {
     ...buildRuntimeTmuxMetadata({
       tmuxSessionName,
@@ -5388,7 +5409,7 @@ async function resolveLiveTmuxMetadata(tmuxSessionName: string, cached = false, 
       cwd,
       rawArgs: resolved?.rawArgs ?? null,
     }),
-    shellTitle: activePane.title || null,
+    shellTitle: nativeTitle ?? paneTitle,
     foregroundProgram: program,
   };
 }
@@ -5466,10 +5487,6 @@ function syncDynamicTmuxMetadata(input: {
   });
 }
 
-function getCachedShellActiveProgram(sessionId: string, session: TerminalSession): Promise<TerminalSession['activeProgram']> {
-  return shellProgramSnapshots.get(`${sessionId}:${session.ptyProcess.pid}`, () => detectShellActiveProgram(session));
-}
-
 const terminalSamplers = new Map<string, { session: TerminalSession; sampler: SharedSessionSampler }>();
 const sampledProgramSessions = new WeakSet<TerminalSession>();
 
@@ -5486,7 +5503,7 @@ function subscribeTerminalSampling(
       sampler: new SharedSessionSampler(
         () => sampleTerminalSession(sessionId, session),
         () => {
-          const interval = session.mode === 'tmux' ? TMUX_POLL_INTERVAL : ACTIVE_PROGRAM_POLL_INTERVAL;
+          const interval = TMUX_POLL_INTERVAL;
           return session.focusAggregation.effectiveFocused ? interval : Math.max(interval, 10_000);
         },
         error => console.warn(`[terminal-sampling] ${sessionId}: ${getErrorMessage(error)}`),
@@ -5504,7 +5521,7 @@ async function sampleTerminalSession(sessionId: string, session: TerminalSession
   const resolved = activePane ? await resolveTmuxPaneProgram(activePane, true) : null;
   const activeProgram = layout
     ? (resolved ? { ...resolved, updatedAt: Date.now() } : getActiveProgramFromTmuxLayout(layout))
-    : await getCachedShellActiveProgram(sessionId, session);
+    : null;
   // A deletion or task switch during a slow subprocess invalidates its result.
   if (terminalSessions.get(sessionId) !== session || session.tmuxSessionName !== tmuxName) return [];
 
@@ -5514,7 +5531,7 @@ async function sampleTerminalSession(sessionId: string, session: TerminalSession
   session.activeProgram = activeProgram;
   if (programChanged) persistActiveProgramBinding(sessionId, activeProgram?.command);
   if (programChanged || !sampledProgramSessions.has(session) || session.agentLeftAt !== null) syncAgentIdentity(sessionId, session);
-  await discoverCodexSessionIdentity(sessionId, session);
+  const nativeTitle = await discoverCodexSessionIdentity(sessionId, session);
   sampledProgramSessions.add(session);
 
   const events: SampleEvent[] = [{
@@ -5532,7 +5549,11 @@ async function sampleTerminalSession(sessionId: string, session: TerminalSession
     refreshGitStatus(sessionId, session, { minIntervalMs: 0 });
   }
   if (activePane) {
-    if (activePane.title) session.lastOscTitle = activePane.title;
+    const hostTitle = typeof VEYMUX_HOST === 'string' ? VEYMUX_HOST : null;
+    const paneTitle = activePane.title && activePane.title !== hostTitle ? activePane.title : null;
+    if (nativeTitle) session.lastOscTitle = nativeTitle;
+    else if (paneTitle && !(session.agent?.slug === 'antigravity' && paneTitle === activePane.command)) session.lastOscTitle = paneTitle;
+    else if (hostTitle && session.lastOscTitle === hostTitle) session.lastOscTitle = null;
     const state = activePane.command && !shellNamesBackend.has(activePane.command) ? 'running' : 'idle';
     if (session.lastPromptState === 'running' && state === 'idle') refreshGitStatus(sessionId, session);
     session.lastPromptState = state;
@@ -5543,90 +5564,6 @@ async function sampleTerminalSession(sessionId: string, session: TerminalSession
   if (session.lastPromptState) events.push({ type: 'prompt-state', state: session.lastPromptState });
   events.push({ type: 'tmux-layout', layout });
   return events;
-}
-
-async function detectShellActiveProgram(session: TerminalSession, includeArguments = false): Promise<{
-  command: string | null;
-  source: 'tmux-tty' | 'shell-tty' | 'shell-pid' | 'unknown';
-  rawArgs: string | null;
-  updatedAt: number;
-} | null> {
-  const pid = getPtyProcessPid(session.ptyProcess);
-  if (pid === null) {
-    return null;
-  }
-
-  try {
-    const ttyPath = await fs.promises.readlink(`/proc/${pid}/fd/0`);
-    const ttyName = ttyPath.startsWith('/dev/') ? ttyPath.slice('/dev/'.length) : ttyPath;
-
-    const { stdout } = await execFileAsync('ps', [
-      '-t',
-      ttyName,
-      '-o',
-      'pid=,ppid=,pgid=,tpgid=,stat=,comm=',
-    ], {
-      timeout: 3000,
-      maxBuffer: 512 * 1024,
-    });
-
-    const rows = stdout
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => {
-        const match = line.match(/^(\d+)\s+(\d+)\s+(-?\d+)\s+(-?\d+)\s+(\S+)\s+(.+)$/);
-        if (!match) {
-          return null;
-        }
-
-        return {
-          pid: Number.parseInt(match[1] || '0', 10),
-          pgid: Number.parseInt(match[3] || '0', 10),
-          tpgid: Number.parseInt(match[4] || '0', 10),
-          stat: match[5] || '',
-          command: normalizeProgramName(match[6]),
-        };
-      })
-      .filter((row): row is { pid: number; pgid: number; tpgid: number; stat: string; command: string | null } => row !== null);
-
-    if (rows.length > 0) {
-      const foregroundRows = rows.filter((row) => row.command && row.tpgid > 0 && row.pgid === row.tpgid && !row.stat.startsWith('Z'));
-      const preferredForeground = foregroundRows.find((row) => row.pid !== pid) ?? foregroundRows[foregroundRows.length - 1];
-      if (preferredForeground?.command) {
-        // Startup checks need current argv, including an exact resume UUID;
-        // ordinary terminal sampling retains its existing inexpensive path.
-        const rawArgs = includeArguments
-          ? (await execFileAsync('ps', ['-p', String(preferredForeground.pid), '-o', 'args='], { timeout: 3000, maxBuffer: 512 * 1024 })).stdout.trim() || null
-          : null;
-        return {
-          command: preferredForeground.command,
-          source: 'shell-tty',
-          rawArgs,
-          updatedAt: Date.now(),
-        };
-      }
-
-      const shellRow = rows.find((row) => row.pid === pid && row.command);
-      if (shellRow?.command) {
-        return {
-          command: shellRow.command,
-          source: 'shell-pid',
-          rawArgs: null,
-          updatedAt: Date.now(),
-        };
-      }
-    }
-  } catch {
-    // Fall through to shell fallback.
-  }
-
-  return {
-    command: normalizeProgramName(process.env.SHELL || '/bin/sh'),
-    source: 'unknown',
-    rawArgs: null,
-    updatedAt: Date.now(),
-  };
 }
 
 async function resolveTmuxClientTty(sessionName: string, preferredClientPid: number | null): Promise<string | null> {
@@ -5697,7 +5634,7 @@ async function ensureTmuxSessionExists(sessionName: string, cwd?: string): Promi
   await ensureTmuxColorEnvironment(sessionName);
 
   // Inject shell integration env into the tmux session so inner shells
-  // get the same OSC 133/2/7 marks as direct shell mode.
+  // receive OSC 133/2/7 marks from the pane shell.
   await injectTmuxShellIntegration(sessionName);
 }
 
@@ -5922,24 +5859,14 @@ async function getCachedTmuxLayout(sessionName: string): Promise<TmuxLayout> {
   return tmuxLayoutFallbacks.get(sessionName, () => getTmuxLayout(sessionName));
 }
 
-async function getRestoreHistory(sessionId: string, session: TerminalSession): Promise<string[]> {
-  // In tmux mode, scrollback belongs to tmux itself rather than the app layer,
-  // so capture the active pane to rebuild the visible screen on refresh.
-  if (session.mode === 'tmux') {
-    if (!session.tmuxSessionName) {
-      return [];
-    }
-
-    try {
-      const snapshot = await captureTmuxPane(session.tmuxSessionName);
-      return buildTmuxScreenSnapshot(snapshot);
-    } catch (error) {
-      console.warn(`Failed to capture tmux pane for ${session.tmuxSessionName}: ${getErrorMessage(error)}`);
-      return [];
-    }
+async function getRestoreHistory(_sessionId: string, session: TerminalSession): Promise<string[]> {
+  if (!session.tmuxSessionName) return [];
+  try {
+    return buildTmuxScreenSnapshot(await captureTmuxPane(session.tmuxSessionName));
+  } catch (error) {
+    console.warn(`Failed to capture tmux pane for ${session.tmuxSessionName}: ${getErrorMessage(error)}`);
+    return [];
   }
-
-  return getReconnectionHistory(sessionId);
 }
 
 async function resolveWorkingDirectory(req: express.Request, inputCwd?: string): Promise<string> {
@@ -6018,7 +5945,7 @@ function broadcastEvent(sessionId: string, payload: unknown): void {
   broadcastJsonWs(sessionId, payload);
 }
 
-function cleanupSession(sessionId: string, options: { killProcess: boolean; clearHistoryBuffer?: boolean }): void {
+function cleanupSession(sessionId: string, options: { killProcess: boolean }): void {
   const session = terminalSessions.get(sessionId);
   if (!session) {
     return;
@@ -6051,8 +5978,7 @@ function cleanupSession(sessionId: string, options: { killProcess: boolean; clea
 
   if (options.killProcess) {
     try {
-      if (session.mode === 'tmux') tmuxClientReaper.stop(session.ptyProcess);
-      else session.ptyProcess.kill();
+      tmuxClientReaper.stop(session.ptyProcess);
     } catch {
       // ignore
     }
@@ -6073,29 +5999,8 @@ function cleanupSession(sessionId: string, options: { killProcess: boolean; clea
 
   terminalSessions.delete(sessionId);
 
-  if (options.clearHistoryBuffer !== false) {
-    clearHistory(sessionId);
-  }
 
-  // Fast-path cleanup for natural shell exits (PTY died on its own, not via
-  // our DELETE /:id path). Drop the persisted client-state entry so every
-  // browser sees the tab vanish within one WS tick, instead of waiting up to
-  // 30s for the reconciler. Only fires for shell mode: a tmux wrapper
-  // exiting is normal (the user can detach/reconnect) and the tmux daemon
-  // itself is independent of the wrapper.
-  if (options.killProcess === false && session.mode === 'shell') {
-    const closedRecord = globalSessionState.sessions.find((s) => s.backendSessionId === sessionId) ?? null;
-    archiveAgentResumeRecord(closedRecord, 'exited');
-    const beforeCount = globalSessionState.sessions.length;
-    globalSessionState = {
-      sessions: globalSessionState.sessions.filter((s) => s.backendSessionId !== sessionId),
-      updatedAt: Date.now(),
-    };
-    if (globalSessionState.sessions.length !== beforeCount) {
-      schedulePersistGlobalState();
-      broadcastClientState();
-    }
-  }
+
 }
 
 function broadcastToWs(sessionId: string, data: string, excludeClientId?: string, output?: OutputFrame): void {
@@ -6353,10 +6258,8 @@ function mouseInputFor(session: TerminalSession): TerminalMouseInput {
 }
 
 /**
- * The PTY output pipeline: history append + OSC sniffing + push. Live output
- * runs with broadcast on; pty-host *replay* (adoption after a server restart)
- * runs with broadcast off — it rebuilds history and sniffed state (cwd,
- * prompt-state, agent sessions) without re-sending stale output to clients.
+ * Display output pipeline: OSC observations and client delivery. Pane output
+ * activity is observed independently through the tmux control channel.
  */
 function processSessionOutput(sessionId: string, session: TerminalSession, data: string, opts: { broadcast: boolean }): void {
   mouseInputFor(session).observe(data);
@@ -6364,15 +6267,9 @@ function processSessionOutput(sessionId: string, session: TerminalSession, data:
   if (opts.broadcast) {
     session.lastActivity = Date.now();
     session.hasWrittenData = true;
-    // tmux display bytes also include attach/resize repaint. Only a shell PTY
-    // is a direct program-output source; tmux activity comes from %output.
-    if (session.mode === 'shell' && data.length > 0) recordSessionOutputActivity(sessionId, session);
   }
-  let seq: number | undefined;
-  if (session.mode === 'shell') {
-    seq = addToHistory(sessionId, data);
-  }
-  if (session.mode === 'tmux') {
+
+  {
     updateFocusTrackingFromOutput(sessionId, session, data);
   }
 
@@ -6403,7 +6300,9 @@ function processSessionOutput(sessionId: string, session: TerminalSession, data:
       }
 
       // Title change — broadcast so the frontend can update tab/sidebar
-      if (result.title !== null && result.title !== session.lastOscTitle) {
+      const ignoreGenericAgentOscTitle = session.agent?.slug === 'antigravity'
+        && (result.title === 'agy' || result.title === 'antigravity');
+      if (result.title !== null && !ignoreGenericAgentOscTitle && result.title !== session.lastOscTitle) {
         session.lastOscTitle = result.title;
         broadcastJsonWs(sessionId, { type: 'shell-title', title: result.title });
       }
@@ -6442,10 +6341,10 @@ function processSessionOutput(sessionId: string, session: TerminalSession, data:
   appendAutoTitleContext(sessionId, session, data, opts.broadcast);
   if (opts.broadcast) {
     const searchMetadata = searchMetadataForBackend(sessionId, session);
-    if (searchMetadata) sessionSearchStore.append(searchMetadata, cleanTerminalContext(data));
+    if (searchMetadata) sessionSearchStore.append(searchMetadata, data);
   }
   if (opts.broadcast) {
-    broadcastEvent(sessionId, seq !== undefined ? { type: 'data', data, seq } : { type: 'data', data });
+    broadcastEvent(sessionId, { type: 'data', data });
   }
 }
 
@@ -6504,41 +6403,51 @@ function startTmuxPaneOutputActivity(sessionId: string, session: TerminalSession
 
 function setupPtyHandlers(sessionId: string, session: TerminalSession): void {
   if (session.mode === 'tmux' && !session.paneOutputObserver) startTmuxPaneOutputActivity(sessionId, session);
-  const versionReplies = session.mode === 'tmux' && session.ptyBackend !== 'tmux-control'
-    ? new TerminalVersionReplies(data => session.ptyProcess.write(data)) : null;
   session.dataDisposable = session.ptyProcess.onData((data: string) => {
-    versionReplies?.observe(data);
     processSessionOutput(sessionId, session, data, { broadcast: true });
   });
 
   session.exitDisposable = session.ptyProcess.onExit(({ exitCode, signal }) => {
-    console.log(`Terminal session ${sessionId} exited with code ${exitCode}, signal ${signal}`);
-    const interrupted = globalSessionState.sessions.find(record => record.backendSessionId === sessionId);
-    if (session.mode === 'tmux' && interrupted?.agentResume?.sessionId && (session.agent || interrupted.agentLaunchAttempt?.state === 'submitted')) {
-      tmuxRecoveryState.runtimeLostSessionIds = [...new Set([...(tmuxRecoveryState.runtimeLostSessionIds ?? []), interrupted.sessionId])];
-      void persistTmuxRecoveryState();
-    }
-    const progress = terminalProgramStatus(session).exit();
-    if (progress.changed) {
-      session.tuiProgress = progress.progress;
-      broadcastEvent(sessionId, { type: 'tui-progress', tuiProgress: session.tuiProgress });
-    }
-    broadcastEvent(sessionId, { type: 'exit', exitCode, signal });
-    // User-initiated closes dispose this listener before killing the pty, so
-    // reaching here means the process exited on its own. Sessions with a live
-    // agent already get their exit covered by notifyAgentTransition — skip
-    // those to avoid two notifications for one event.
-    const snapshot = lastAgentStatusSnapshots.get(sessionId);
-    const hasLiveAgent = snapshot
-      ? (JSON.parse(snapshot) as AgentStatusWirePayload).agentStatus !== null
-      : false;
-    if (!hasLiveAgent) {
-      notifyTerminalExit(sessionId, typeof exitCode === 'number' ? exitCode : null);
-    }
-    cleanupSession(sessionId, { killProcess: false });
-    if (session.mode === 'tmux') {
-      void reconcileClientState().catch(error => console.warn('[tmux-recovery] terminal exit observation failed:', getErrorMessage(error)));
-    }
+    exitingTerminalSessions.add(session);
+    void (async () => {
+      if (terminalSessions.get(sessionId) !== session) return;
+      if (session.mode === 'tmux' && session.tmuxSessionName) {
+        const stillAlive = await tmuxSessionExists(`=${session.tmuxSessionName}`).catch(() => false);
+        if (terminalSessions.get(sessionId) !== session) return;
+        if (stillAlive) {
+          console.warn(`[tmux-control] Control client for ${sessionId} (${session.tmuxSessionName}) exited (code=${exitCode}, signal=${signal}) while tmux session is still running; detaching clients to reconnect`);
+          cleanupSession(sessionId, { killProcess: false });
+          return;
+        }
+      }
+      console.log(`Terminal session ${sessionId} exited with code ${exitCode}, signal ${signal}`);
+      const interrupted = globalSessionState.sessions.find(record => record.backendSessionId === sessionId);
+      if (session.mode === 'tmux' && interrupted?.agentResume?.sessionId && (session.agent || interrupted.agentLaunchAttempt?.state === 'submitted')) {
+        tmuxRecoveryState.runtimeLostSessionIds = [...new Set([...(tmuxRecoveryState.runtimeLostSessionIds ?? []), interrupted.sessionId])];
+        void persistTmuxRecoveryState();
+      }
+      const progress = terminalProgramStatus(session).exit();
+      if (progress.changed) {
+        session.tuiProgress = progress.progress;
+        broadcastEvent(sessionId, { type: 'tui-progress', tuiProgress: session.tuiProgress });
+      }
+      broadcastEvent(sessionId, { type: 'exit', exitCode, signal });
+      // User-initiated closes dispose this listener before killing the pty, so
+      // reaching here means the process exited on its own. Sessions with a live
+      // agent already get their exit covered by notifyAgentTransition — skip
+      // those to avoid two notifications for one event.
+      const snapshot = lastAgentStatusSnapshots.get(sessionId);
+      const hasLiveAgent = snapshot
+        ? (JSON.parse(snapshot) as AgentStatusWirePayload).agentStatus !== null
+        : false;
+      if (!hasLiveAgent) {
+        notifyTerminalExit(sessionId, typeof exitCode === 'number' ? exitCode : null);
+      }
+      cleanupSession(sessionId, { killProcess: false });
+      {
+        void reconcileClientState().catch(error => console.warn('[tmux-recovery] terminal exit observation failed:', getErrorMessage(error)));
+      }
+    })();
   });
 }
 
@@ -6651,6 +6560,19 @@ async function spawnTerminalSessionUnlocked(req: express.Request, input: SpawnTe
     if (updateGlobalBindingForBackendSession(sessionId, { mode: 'tmux', tmuxSessionName: name, lastActivity: Date.now() })) {
       persistAndBroadcastGlobalState();
     }
+  });
+  ptyProcess.onSizeChanged(({ cols: nextCols, rows: nextRows }) => {
+    if (terminalSessions.get(sessionId) !== session) return;
+    if (session.cols === nextCols && session.rows === nextRows) return;
+    session.cols = nextCols;
+    session.rows = nextRows;
+    session.autoTitleTerminal.resize(nextCols, nextRows);
+    broadcastJsonWs(sessionId, {
+      type: 'pty-size',
+      cols: nextCols,
+      rows: nextRows,
+      source: 'tmux-window-resize',
+    });
   });
   // First git snapshot for the pane's spawn cwd (throttle-free).
   refreshGitStatus(sessionId, session, { minIntervalMs: 0 });
@@ -6859,7 +6781,7 @@ async function resolveTmuxRecoveryScope(scope: TmuxRecoveryScope, incident: Tmux
   const portDirectories = await fs.promises.readdir(integrationRoot, { withFileTypes: true }).catch(() => []);
   const memberIds = new Set<string>();
   for (const directory of portDirectories.filter(item => item.isDirectory())) {
-    const state = await readJsonFileIfExists<{ sessions?: Array<{ session_id?: string; principal_id?: string }> }>(path.join(integrationRoot, directory.name, 'integration-sessions.json'));
+    const state = await readStateSnapshot<{ sessions?: Array<{ session_id?: string; principal_id?: string }> }>(path.join(integrationRoot, directory.name, 'integration-sessions.json'));
     for (const item of state?.sessions ?? []) if (item.principal_id === scope.id && typeof item.session_id === 'string') memberIds.add(item.session_id);
   }
   return candidates.filter(id => memberIds.has(id));
@@ -7876,7 +7798,7 @@ router.get('/operations/session-search', async (req, res) => {
   for (const record of globalSessionState.sessions) sessionSearchStore.update(searchMetadataForRecord(record,
     record.backendSessionId ? terminalSessions.get(record.backendSessionId) : null));
   const history = agentResumeHistory.list();
-  const terminalMatches = sessionSearchStore.search(query, 5000).map((result) => {
+  const terminalMatches = (await sessionSearchStore.searchAsync(query, 5000, controller.signal)).map((result) => {
     const liveRecord = globalSessionState.sessions.find(candidate => candidate.sessionId === result.sessionId
       || result.mode === 'tmux' && result.tmuxSessionName && candidate.tmuxSessionName === result.tmuxSessionName);
     const live = Boolean(liveRecord);
@@ -8065,6 +7987,7 @@ router.post('/operations/execution-archives/:sessionId/restore', executionArchiv
     restoreArchivedMembership(entry, existing.sessionId);
     return { session: orchestrationSessionSnapshot(existing) };
   }
+  if (mode === 'shell') throw new HttpStatusError(409, '普通 Shell 模式已停用，请使用 tmux', 'SHELL_MODE_RETIRED');
   // A newly reopened task may already have another active execution. Resume is
   // an explicit conversation launch; it never reopens or reassigns the task.
   const launcher = agentBySlug(entry.agent.slug);
@@ -8342,6 +8265,8 @@ async function getSettingsPayload() {
     newSessionShortcutAction: getNewSessionShortcutActionSetting(),
     runningSessionButtonEnabled: getRunningSessionButtonEnabledSetting(),
     attentionButtonEnabled: getAttentionButtonEnabledSetting(),
+    workspacesEnabled: getWorkspacesEnabledSetting(),
+    todosEnabled: getTodosEnabledSetting(),
     collaborationPanels: getCollaborationPanelsSetting(),
     androidPanel: getAndroidPanelSetting(),
     rightSidebarTabs: getRightSidebarTabsSetting(),
@@ -8555,6 +8480,14 @@ router.put('/settings', async (req, res) => {
     setAttentionButtonEnabledSetting(body.attentionButtonEnabled);
   }
 
+  if (typeof body.workspacesEnabled === 'boolean') {
+    setWorkspacesEnabledSetting(body.workspacesEnabled);
+  }
+
+  if (typeof body.todosEnabled === 'boolean') {
+    setTodosEnabledSetting(body.todosEnabled);
+  }
+
   if (body.fileSortModes && typeof body.fileSortModes === 'object' && !Array.isArray(body.fileSortModes)) {
     setFileSortModesSetting(body.fileSortModes as Record<string, unknown>);
   }
@@ -8732,6 +8665,7 @@ interface DetectedAgentLauncher {
   slug: string;
   displayName: string;
   command: string;
+  yoloCommand?: string;
   capabilities?: string[];
   accentColor: string;
   icon: string | null;
@@ -8764,10 +8698,12 @@ async function listDetectedAgentLaunchers(): Promise<DetectedAgentLauncher[]> {
       if (command) break;
     }
     if (command) {
+      const yoloCommand = buildAgentYoloCommand(agent, command);
       detected.push({
         slug: agent.slug,
         displayName: agent.displayName,
         command,
+        ...(yoloCommand ? { yoloCommand } : {}),
         capabilities: agent.capabilities,
         accentColor: agent.accentColor,
         icon: agent.icon,
@@ -9153,7 +9089,7 @@ router.put('/program-detection', async (req, res) => {
 });
 
 router.delete('/program-detection', async (_req, res) => {
-  await fs.promises.unlink(PROGRAM_DETECTION_FILE).catch(() => undefined);
+  removeSqliteValue(PROGRAM_DETECTION_FILE);
   applyProgramDetectionConfig({ ...DEFAULT_PROGRAM_DETECTION });
   broadcastControlEvent({
     type: 'config-updated',
@@ -9230,10 +9166,7 @@ router.get('/:sessionId/stream', async (req, res) => {
 
   // 连接时立即检测一次 activeProgram，避免前端首次显示闪烁
   try {
-    if (session.mode === 'shell') {
-      const ap = await getCachedShellActiveProgram(sessionId, session);
-      if (ap) session.activeProgram = ap;
-    } else if (session.mode === 'tmux' && session.tmuxSessionName) {
+    if (session.mode === 'tmux' && session.tmuxSessionName) {
       const layout = await getCachedTmuxLayout(session.tmuxSessionName);
       const activePane = getActivePaneFromLayout(layout);
       const ap = activePane
@@ -9296,15 +9229,6 @@ router.get('/:sessionId/stream', async (req, res) => {
     }
   }, 15000);
 
-  if (req.query.replay === '1') {
-    if (session.mode === 'shell') {
-      const replayChunks = getReconnectionHistory(sessionId);
-      for (const chunk of replayChunks) {
-        writeSse(res, { type: 'data', data: chunk, replay: true });
-      }
-    }
-  }
-
   const cleanup = () => {
     clearInterval(heartbeatInterval);
     stopChatAttention();
@@ -9322,7 +9246,7 @@ router.get('/:sessionId/stream', async (req, res) => {
 router.get('/:sessionId/health', (req, res) => {
   const { sessionId } = req.params;
   const session = terminalSessions.get(sessionId);
-  
+
   if (!session) {
     // TD 重启后 terminalSessions 清空，但从 globalSessionState（持久化到磁盘）
     // 可恢复 mode / tmuxSessionName，避免前端把 tmux 会话误重建为 shell。
@@ -9335,10 +9259,10 @@ router.get('/:sessionId/health', (req, res) => {
     console.log(`Health check: session ${sessionId} not found${persistedRecord ? `, recovered mode=${persistedRecord.mode} from persisted state` : ''}`);
     return res.status(404).json({ healthy: false, error: 'Session not found', ...recovered });
   }
-  
+
   console.log(`Health check: session ${sessionId} healthy, cwd=${session.cwd}, clients=${getTotalClients(sessionId)}, lastActivity=${Date.now() - session.lastActivity}ms ago`);
-   res.json({ 
-     healthy: true, 
+   res.json({
+     healthy: true,
      sessionId,
       cwd: session.cwd,
       clients: getTotalClients(sessionId),
@@ -9364,8 +9288,8 @@ router.get('/:sessionId/attach', async (req, res) => {
 
   const history = await getRestoreHistory(sessionId, session);
   // 把当前 history 的最后 seq 一并返回，前端用它作为 WS 重连补帧的基线。
-  // tmux 模式下 sessionHistory 里没东西（capture pane 走不同通道），lastSeq 仍取 0。
-  const lastSeq = session.mode === 'shell' ? getHistoryLastSeq(sessionId) : 0;
+  // Reconnects capture the authoritative tmux screen; no application replay sequence.
+  const lastSeq = 0;
 
   res.json({
     sessionId,
@@ -9401,14 +9325,7 @@ async function waitForRecoverableLaunchShell(frontendSessionId: string, backendS
       return { binding: { serverPid: pane.serverPid, sessionId: pane.sessionId, paneId: pane.paneId, panePid: pane.panePid, agentSlug: '', nativeSessionId: null },
         confirmed: shell.confirmed, agent: Boolean(pane.agentSlug), reason: shell.failure, pgid: shell.pgid, tpgid: shell.tpgid };
     }
-    const pid = backend.ptyProcess.pid;
-    if (typeof pid !== 'number' || pid <= 1) return { binding: null, confirmed: false, agent: false, reason: 'SHELL_PROCESS_UNCONFIRMED', pgid: null, tpgid: null };
-    const program = await detectShellActiveProgram(backend, true);
-    assertCurrent('runtime_resolved');
-    const shell = await inspectIntegrationShell({ isShell: Boolean(program?.command && program.source !== 'unknown' && shellNamesBackend.has(program.command.toLowerCase())), panePid: pid });
-    return { binding: { serverPid: process.pid, sessionId: frontendSessionId, paneId: backendSessionId, panePid: pid, agentSlug: '', nativeSessionId: null },
-      confirmed: shell.confirmed, agent: Boolean(detectAgentFromCommand(program?.rawArgs ?? program?.command ?? '', agentCustomCommands())),
-      reason: shell.failure, pgid: shell.pgid, tpgid: shell.tpgid };
+    throw new HttpStatusError(409, '普通终端模式已停用，请新建 tmux 会话', 'SHELL_MODE_RETIRED');
   } });
 }
 
@@ -9478,7 +9395,7 @@ router.post('/:sessionId/input-check', async (req, res) => {
       const binding = collaborationRouting.get(record.sessionId);
       const inspected = session.mode === 'tmux' && binding ? await inspectCollaborationTmux(binding, undefined, false) : undefined;
       guard();
-      if (session.mode === 'tmux' ? inspected?.state !== 'ready' || !inspected.pane?.agentSlug || inspected.pane.isShell : !canDeliverPromptToAgent(session)) return checked;
+      if (inspected?.state !== 'ready' || !inspected.pane?.agentSlug || inspected.pane.isShell) return checked;
       session.outputActivity ??= new TerminalOutputActivity(active => {
         if (terminalSessions.get(backendId) === session) broadcastEvent(backendId, { type: 'terminal-output-activity', active });
       });
@@ -9488,11 +9405,7 @@ router.post('/:sessionId/input-check', async (req, res) => {
       };
       const shouldStart = () => !disconnected && !session.outputActivity?.active
         && session.agentSession?.status !== 'working' && session.agentSession?.status !== 'waiting';
-      checked = session.mode === 'tmux' && inspected?.pane
-        ? await probeTmuxReadiness({ pane: inspected.pane, run: runTmux, stdin: runTmuxStdin, assertCurrent: guard, shouldStart, beforePaste: startDiagnostic })
-        : await probeTerminalReadiness({ read: () => session.autoTitleTerminal.inputFrame(), assertCurrent: guard, shouldStart,
-          paste: async text => { guard(); startDiagnostic(); await session.ptyProcess.write(buildBracketedPasteBytes(text)); },
-          erase: async count => { guard(); await session.ptyProcess.write('\x7f'.repeat(count)); } });
+      checked = await probeTmuxReadiness({ pane: inspected.pane, run: runTmux, stdin: runTmuxStdin, assertCurrent: guard, shouldStart, beforePaste: startDiagnostic });
       return checked;
     } catch { return checked; }
     finally {
@@ -9522,7 +9435,7 @@ router.post('/:sessionId/input', express.text({ type: '*/*' }), async (req, res)
     await serializeTerminalInput(session.ptyProcess, async () => {
       if (terminalSessions.get(sessionId) !== session) throw new Error('TERMINAL_INPUT_TARGET_CHANGED');
       for (const part of parts) {
-        const input = mouseInputFor(session).filter(session.mode === 'tmux' ? filterTerminalVersionReplies(part) : part);
+        const input = mouseInputFor(session).filter(filterTerminalVersionReplies(part));
         if (input) await session.ptyProcess.write(input);
       }
     });
@@ -9636,9 +9549,7 @@ router.post('/:sessionId/resize', async (req, res) => {
       Number(rows),
       'http-resize',
     );
-    const ok = session.mode === 'tmux'
-      ? await enqueueTmuxIo(session, applyResize)
-      : applyResize();
+    const ok = await enqueueTmuxIo(session, applyResize);
     if (!ok) {
       return res.status(400).json({ error: 'invalid cols/rows' });
     }
@@ -10022,13 +9933,29 @@ export function handleTerminalWebSocket(
   }, initialDimensions) : null;
   if (ownTmux) independentTmuxClients.add(ws);
   const attachment = ownTmux ? new TerminalClientAttachment(
-    async (cols, rows) => {
+    async () => {
       attachmentSpawnBackoff.check();
       const transport = session.ptyProcess;
       if (!transport.createDisplay) throw new Error('TMUX_CONTROL_UNAVAILABLE');
       tmuxSizeOwnershipSupported = true;
-      await displayGeometry!.prepareAttach({ cols, rows }, true);
-      return enqueueTmuxIo(session, () => transport.createDisplay!(cols, rows));
+      return enqueueTmuxIo(session, async () => {
+        const attached = await displayGeometry!.attach((cols, rows) =>
+          cols !== undefined && rows !== undefined
+            ? transport.createDisplay!(cols, rows)
+            : transport.createDisplay!(),
+        );
+        if (attached.changed) {
+          session.autoTitleTerminal?.resize(attached.cols, attached.rows);
+          session.lastActivity = Date.now();
+          broadcastJsonWs(sessionId, {
+            type: 'pty-size',
+            cols: attached.cols,
+            rows: attached.rows,
+            source: `ws-attach:${clientId}`,
+          }, clientId);
+        }
+        return attached.display;
+      });
     },
     (data) => {
       if (ws.readyState !== ws.OPEN) return;
@@ -10039,7 +9966,7 @@ export function handleTerminalWebSocket(
       const liveData = initialScreen ? initialScreen.push(data) : data;
       if (liveData) delivery.enqueue({ type: 'data', data: liveData });
     },
-    () => { if (ws.readyState === ws.OPEN) ws.close(1012, 'Tmux display client detached'); },
+    () => { if (ws.readyState === ws.OPEN && !exitingTerminalSessions.has(session)) ws.close(1012, 'Tmux display client detached'); },
     child => tmuxClientReaper.stop(child),
   ) : null;
   if (attachment) tmuxAttachments.set(ws, attachment);
@@ -10077,10 +10004,7 @@ export function handleTerminalWebSocket(
     replayRequest = (async () => {
     // 连接时立即检测一次 activeProgram，避免前端首次显示闪烁
     try {
-      if (session.mode === 'shell') {
-        const ap = await getCachedShellActiveProgram(sessionId, session);
-        if (ap) session.activeProgram = ap;
-      } else if (session.mode === 'tmux' && session.tmuxSessionName) {
+      if (session.mode === 'tmux' && session.tmuxSessionName) {
         const layout = await getCachedTmuxLayout(session.tmuxSessionName);
         const ap = getActiveProgramFromTmuxLayout(layout);
         if (ap) session.activeProgram = ap;
@@ -10088,13 +10012,12 @@ export function handleTerminalWebSocket(
     } catch { /* ignore */ }
 
     // 计算重连补帧：
-    // - sinceSeq > 0：短线重连，shell 模式按 seq 补增量；超出窗口则发 outOfWindow + 全量。
     // - sinceSeq == 0：首次连接（包括手机 PWA 冷启动）。以前这里只回 lastSeq、不带数据，
     //   靠客户端单独走 HTTP /attach 拿 scrollback；但那条路径会阻塞 MultiTerminalView 的
     //   "Restoring sessions..." 全屏 loading（蜂窝 RTT 1-3 秒）。现在直接把 restore history
     //   塞进 'connected' 事件，省掉一次 HTTP 往返，前端 UI 可以立刻渲染、scrollback 随 WS
     //   到达即填充。tmux 模式发 capture-pane 输出（带 clear-screen 前缀，避免与 xterm 默认
-    //   内容拼接），shell 模式发 ring buffer 内容（最多 100KB）。
+    //   内容拼接）。
     //
     //   replayOutOfWindow=true 的语义在 sinceSeq=0 时是"你没有基线，请清空已有内容
     //   再应用 replayChunks"。这正好覆盖客户端"localStorage hydrate 出来的缓存 buffer"
@@ -10121,20 +10044,15 @@ export function handleTerminalWebSocket(
         replayChunks = ['\x1bc'];
       }
       replayOutOfWindow = true;
-    } else if (sinceSeq > 0 && session.mode === 'shell') {
-      const since = getHistorySince(sessionId, sinceSeq);
-      replayChunks = since.chunks.map((c) => c.data);
-      replayLastSeq = since.lastSeq;
-      replayOutOfWindow = since.outOfWindow;
     } else {
       // 首次连接：直接补全量 scrollback，并强制让客户端清空已有内容（处理缓存 hydrate）
       try {
-        replayChunks = session.mode === 'shell' ? getReconnectionHistory(sessionId) : await getRestoreHistory(sessionId, session);
+        replayChunks = await getRestoreHistory(sessionId, session);
       } catch (error) {
         console.warn(`[ws] getRestoreHistory failed for ${sessionId}: ${getErrorMessage(error)}`);
         replayChunks = [];
       }
-      replayLastSeq = session.mode === 'shell' ? getHistoryLastSeq(sessionId) : 0;
+      replayLastSeq = 0;
       replayOutOfWindow = replayChunks.length > 0;
     }
 
@@ -10238,11 +10156,10 @@ export function handleTerminalWebSocket(
     if (terminalSessions.get(sessionId) !== session) throw new Error('TERMINAL_INPUT_TARGET_CHANGED');
     session.lastActivity = Date.now();
     if (attachment) await attachment.write(data);
-    else if (session.mode === 'tmux') return enqueueTmuxIo(session, async () => {
+    else return enqueueTmuxIo(session, async () => {
       const input = mouseInputFor(session).filter(filterTerminalVersionReplies(data));
       if (input) await session.ptyProcess.write(input);
     });
-    else { const input = mouseInputFor(session).filter(data); if (input) await session.ptyProcess.write(input); }
   }), error => {
     if (ws.readyState !== ws.OPEN) return;
     ws.send(JSON.stringify({ type: 'error', error: error.message }));
@@ -10291,6 +10208,7 @@ export function handleTerminalWebSocket(
               await enqueueTmuxIo(session, async () => {
                 const result = await displayGeometry!.resize(attachment, { cols, rows }, tmuxSizeOwnershipSupported);
                 if (result.ok && result.changed) {
+                  session.autoTitleTerminal?.resize(result.cols, result.rows);
                   session.lastActivity = Date.now();
                   broadcastJsonWs(sessionId, {
                     type: 'pty-size', cols: result.cols, rows: result.rows, source: `ws-resize:${clientId}`,
@@ -10303,16 +10221,14 @@ export function handleTerminalWebSocket(
               });
               break;
             }
-            const ok = session.mode === 'tmux'
-              ? await enqueueTmuxIo(session, () => applyPtyResize(
+            const ok = await enqueueTmuxIo(session, () => applyPtyResize(
                   sessionId,
                   session,
                   cols,
                   rows,
                   `ws-resize:${clientId}`,
                   clientId,
-                ))
-              : applyPtyResize(sessionId, session, cols, rows, `ws-resize:${clientId}`, clientId);
+                ));
             ws.send(JSON.stringify({
               type: 'resize-ack',
               seq: typeof msg.seq === 'number' ? msg.seq : undefined,
@@ -10614,16 +10530,8 @@ async function reconcileClientStateOnce(): Promise<void> {
     // Do not delete a session created/rebound while the inventory was loading.
     if (observedEntries.get(entry.sessionId) !== entry) continue;
     if (entry.mode === 'shell') {
-      // Shell wrapper: backendSessionId must map to a live terminal session.
-      // A resumable Agent record survives with a detached backend so the tab
-      // can rebuild its shell; ordinary dead shells still disappear.
-      if (!entry.backendSessionId || !terminalSessions.has(entry.backendSessionId)) {
-        if (canRestoreDeadAgentShell(entry)) {
-          if (entry.backendSessionId) toDetach.push(entry.sessionId);
-        } else {
-          toRemove.push(entry.sessionId);
-        }
-      }
+      if (entry.backendSessionId) toDetach.push(entry.sessionId);
+      continue;
     } else if (entry.mode === 'tmux' && entry.tmuxSessionName) {
       // Tmux entry: the tmux daemon (independent of veymux) must still
       // own this session name. We deliberately do NOT require a live

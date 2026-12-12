@@ -5,6 +5,7 @@ import { BINARY_RECORD_FLAG, binaryPacketBody, readBinaryPacket } from './binary
 /** Bounded queues are also used at the untrusted, pre-handshake boundary. */
 export class AsyncQueue<T> implements AsyncIterable<T> {
   private items: T[] = [];
+  private head = 0;
   private wake?: () => void;
   private ended = false;
   private error?: Error;
@@ -12,22 +13,32 @@ export class AsyncQueue<T> implements AsyncIterable<T> {
   /** Try to enqueue without changing the fail-closed behavior of push(). */
   tryPush(value: T): boolean {
     if (this.ended) throw new Error('Channel closed');
-    if (this.items.length >= this.limit) return false;
+    if (this.size >= this.limit) return false;
     this.items.push(value); this.wake?.(); return true;
   }
   push(value: T): void {
     if (this.ended) throw new Error('Channel closed');
-    if (this.items.length >= this.limit) { this.end(new Error('Channel queue exceeded')); throw this.error; }
+    if (this.size >= this.limit) { this.end(new Error('Channel queue exceeded')); throw this.error; }
     this.items.push(value); this.wake?.();
   }
-  get size(): number { return this.items.length; }
+  get size(): number { return this.items.length - this.head; }
   end(error?: Error): void { this.ended = true; this.error ??= error; this.wake?.(); }
-  clear(): void { this.items.length = 0; }
+  clear(): void { this.items.length = 0; this.head = 0; }
   async *[Symbol.asyncIterator](): AsyncGenerator<T> {
     while (true) {
       if (this.error) throw this.error;
-      const item = this.items.shift();
-      if (item !== undefined) { yield item; continue; }
+      if (this.head < this.items.length) {
+        const item = this.items[this.head++];
+        if (this.head === this.items.length) {
+          this.items.length = 0;
+          this.head = 0;
+        } else if (this.head >= 64 && this.head * 2 >= this.items.length) {
+          this.items = this.items.slice(this.head);
+          this.head = 0;
+        }
+        yield item;
+        continue;
+      }
       if (this.ended) return;
       await new Promise<void>(resolve => { this.wake = resolve; });
       this.wake = undefined;
@@ -251,10 +262,19 @@ export class PacketChannel {
 }
 
 export function toBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  }
   let value = '';
   for (let offset = 0; offset < bytes.length; offset += 8192) value += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
   return btoa(value);
 }
 export function fromBase64(value: string): Uint8Array {
+  if (typeof Buffer !== 'undefined') {
+    const buf = Buffer.from(value, 'base64');
+    return buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength
+      ? new Uint8Array(buf.buffer)
+      : new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+  }
   const raw = atob(value); return Uint8Array.from(raw, c => c.charCodeAt(0));
 }

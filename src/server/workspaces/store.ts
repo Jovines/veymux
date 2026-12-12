@@ -1,7 +1,8 @@
+import { readSqliteValue, writeSqliteValue } from '../utils/sqliteValue.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { atomicJson, atomicIntegrationWrite } from '../agent/integrationJournal.js';
+import { atomicIntegrationWrite } from '../agent/integrationJournal.js';
 import { normalizeAutomationSchedule, nextAutomationRunAt } from '../agent/automationStore.js';
 import type { PersistentWorkspace, WorkspaceRun, WorkspaceVersion, WorkspaceSnapshot } from './types.js';
 export class WorkspaceError extends Error { constructor(message: string, readonly status = 400) { super(message); } }
@@ -11,13 +12,14 @@ export class WorkspaceStore {
   private data: Omit<WorkspaceSnapshot, 'timezone'> = { workspaces: [], runs: [], versions: [] };
   constructor(readonly root: string) {
     const file = path.join(root, 'state.json');
-    if (fs.existsSync(file)) { this.data = JSON.parse(fs.readFileSync(file, 'utf8')); if (!Array.isArray(this.data.workspaces) || !Array.isArray(this.data.runs) || !Array.isArray(this.data.versions)) throw new Error('Invalid workspace state'); }
+    const saved = readSqliteValue<typeof this.data>(file);
+    if (saved) { this.data = saved; if (!Array.isArray(this.data.workspaces) || !Array.isArray(this.data.runs) || !Array.isArray(this.data.versions)) throw new Error('Invalid workspace state'); }
     // Delivery cannot be replayed safely after a service restart.
     if (this.data.runs.some(active)) this.change(d => { for (const r of d.runs.filter(active)) { r.status = 'failed'; r.finishedAt = Date.now(); r.summary = '服务重启，本轮交付结果未确认；请核对原会话后重新执行'; } });
   }
   private change<T>(fn: (draft: typeof this.data) => T): T {
     const draft = structuredClone(this.data); const result = fn(draft);
-    atomicJson(path.join(this.root, 'state.json'), draft); this.data = draft; return structuredClone(result);
+    writeSqliteValue(path.join(this.root, 'state.json'), draft); this.data = draft; return structuredClone(result);
   }
   snapshot(): WorkspaceSnapshot { return { ...structuredClone(this.data), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }; }
   get(id: string) { const w = this.data.workspaces.find(w => w.id === id); if (!w) throw new WorkspaceError('工作空间不存在', 404); return structuredClone(w); }

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Share2, X } from 'lucide-react';
 import { currentSecureClient } from '../../federation/browserIntegration';
 import { useKeyboardLayer } from '../../hooks/useKeyboardLayer';
+import { startVisiblePolling } from './startVisiblePolling';
 export interface SessionSharingStatus { sessionId: string; serviceId?: string; devices: number; connectedDevices: number; invitations: number }
 export function useSessionSharingStatus(enabled: boolean) {
   const [items, setItems] = useState<Record<string, SessionSharingStatus>>({});
@@ -15,7 +16,12 @@ export function useSessionSharingStatus(enabled: boolean) {
       setItems(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
     } catch { /* Unavailable metadata never grants access or presents an invented count. */ }
   }, []);
-  useEffect(() => { if (!enabled) return; void refresh(); const timer = setInterval(() => void refresh(), 5000); window.addEventListener('veymux:sharing-changed', refresh); window.addEventListener('focus', refresh); return () => { clearInterval(timer); window.removeEventListener('veymux:sharing-changed', refresh); window.removeEventListener('focus', refresh); }; }, [enabled, refresh]);
+  const hasActiveShares = Object.keys(items).length > 0;
+  useEffect(() => {
+    if (!enabled) return;
+    const stopPolling = startVisiblePolling(() => { void refresh(); }, hasActiveShares ? 5_000 : 30_000, ['veymux:sharing-changed', 'focus']);
+    return stopPolling;
+  }, [enabled, refresh, hasActiveShares]);
   return { items, refresh };
 }
 export function SessionSharingBadge({ status, onChanged }: { status?: SessionSharingStatus; onChanged: () => void }) {

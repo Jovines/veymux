@@ -1,29 +1,39 @@
 import { Router } from 'express';
-import { readFileSync, mkdirSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { readSqliteValue, writeSqliteValue, getSqliteValueToken } from '../utils/sqliteValue.js';
 import { encryptedRequestSubject } from '../federation/requestContext.js';
 import type { ChatEligibility } from '../shared/chatProgramPolicy.js';
 export type SessionViewMode = 'terminal' | 'chat';
 interface Preference { mode: SessionViewMode; updatedAt: number }
 export class SessionViewModeStore {
+  private cachedToken: string | null = null;
+  private cachedRecords: Record<string, Preference> = {};
   constructor(private filePath: string) {}
   private read(): Record<string, Preference> {
+    const token = getSqliteValueToken(this.filePath);
+    if (token === this.cachedToken) return this.cachedRecords;
     try {
-      const data = JSON.parse(readFileSync(this.filePath, 'utf8'));
+      const data = readSqliteValue<{ version:number; sessions:Record<string,Preference> }>(this.filePath);
+      const nextToken = getSqliteValueToken(this.filePath);
+      if (!data) {
+        this.cachedRecords = {};
+        this.cachedToken = nextToken;
+        return this.cachedRecords;
+      }
       if (data.version !== 1 || !data.sessions || typeof data.sessions !== 'object' || Array.isArray(data.sessions)) throw new Error('Invalid session view preferences');
       for (const value of Object.values(data.sessions) as Preference[]) if (!value || !['terminal', 'chat'].includes(value.mode) || !Number.isSafeInteger(value.updatedAt)) throw new Error('Invalid session view preference');
-      return data.sessions;
+      this.cachedRecords = data.sessions;
+      this.cachedToken = nextToken;
+      return this.cachedRecords;
     } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}; throw error; }
   }
   get(id: string): Preference | null { const records = this.read(); return Object.prototype.hasOwnProperty.call(records, id) ? records[id] : null; }
   set(id: string, mode: SessionViewMode): Preference {
     const records = this.read(), previous = Object.prototype.hasOwnProperty.call(records, id) ? records[id] : null;
     const next = { mode, updatedAt: Math.max(Date.now(), (previous?.updatedAt || 0) + 1) };
-    mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 });
-    const temporary = `${this.filePath}.${randomUUID()}.tmp`;
-    try { writeFileSync(temporary, JSON.stringify({ version: 1, sessions: { ...records, [id]: next } }), { mode: 0o600, flag: 'wx' }); renameSync(temporary, this.filePath); }
-    finally { try { unlinkSync(temporary); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
+    const nextRecords = { ...records, [id]: next };
+    writeSqliteValue(this.filePath, { version:1, sessions: nextRecords });
+    this.cachedRecords = nextRecords;
+    this.cachedToken = getSqliteValueToken(this.filePath);
     return next;
   }
 }

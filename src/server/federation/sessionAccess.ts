@@ -1,6 +1,5 @@
+import { readSqliteValue, writeSqliteValue } from '../utils/sqliteValue.js';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import { CollaborationError } from '../agent/collaborationProtocol.js';
 
 export interface SessionAccessLease { id: string; userId: string; deviceId: string; expiresAt: number }
@@ -16,7 +15,8 @@ export class SessionAccessStore {
   private used = new Map<string, number>();
   constructor(private file: string, private authorized: (sessionId: string, principalId: string) => boolean, private now = Date.now) {
     try {
-      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const saved = readSqliteValue<{ version:number; key:string; states:Record<string,AccessState>; used?:Array<[string,number]> }>(file);
+      if (saved === null) throw Object.assign(new Error('Missing session access state'), { code:'ENOENT' });
       if (saved.version !== 1 || typeof saved.key !== 'string' || !saved.states) throw new Error('Invalid session access store');
       this.key = Buffer.from(saved.key, 'base64'); this.states = saved.states;
       if (this.key.length !== 32) throw new Error('Invalid session access key');
@@ -31,14 +31,7 @@ export class SessionAccessStore {
     }
   }
   private save(states: Record<string, AccessState>, used = this.used) {
-    fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
-    const temp = `${this.file}.${randomUUID()}.tmp`;
-    const fd = fs.openSync(temp, 'wx', 0o600);
-    try { fs.writeFileSync(fd, JSON.stringify({ version: 1, key: this.key.toString('base64'), states, used: [...used] })); fs.fsyncSync(fd); }
-    finally { fs.closeSync(fd); }
-    fs.renameSync(temp, this.file);
-    const directory = fs.openSync(path.dirname(this.file), 'r');
-    try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
+    writeSqliteValue(this.file, { version:1, key:this.key.toString('base64'), states, used:[...used] });
     this.states = states;
     this.used = used;
   }

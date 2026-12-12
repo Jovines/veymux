@@ -13,15 +13,18 @@ export function watchAtomicFile(file: string, changed: () => void, options: Watc
   let native: fs.FSWatcher | undefined;
   let debounce: ReturnType<typeof setTimeout> | undefined;
   let polling: ReturnType<typeof setInterval> | undefined;
-  const signature = (): string => {
+  const watchedFiles = file.endsWith('.sqlite') ? [file, `${file}-wal`] : [file];
+  const watchedNames = new Set(watchedFiles.map(target => path.basename(target)));
+  const statOne = (target: string): string => {
     try {
-      const stat = fs.statSync(file, { bigint: true });
+      const stat = fs.statSync(target, { bigint: true });
       return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
       return 'unavailable';
     }
   };
+  const signature = (): string => watchedFiles.map(statOne).join('|');
   let previous = signature();
   const notify = () => {
     if (closed) return;
@@ -48,7 +51,7 @@ export function watchAtomicFile(file: string, changed: () => void, options: Watc
   };
   try {
     native = fs.watch(path.dirname(file), { persistent: false }, (_type, name) => {
-      if (!name || name.toString() === path.basename(file)) notify();
+      if (!name || watchedNames.has(name.toString())) notify();
     });
     native.on('error', fallback);
   } catch (error) { fallback(error); }

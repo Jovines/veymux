@@ -1,3 +1,5 @@
+import { spySqliteCommits } from '../../../tests/helpers/sqliteCommits.js';
+import { readStoredFixture, writeStoredFixture } from '../../../tests/helpers/storedState.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,7 +31,7 @@ describe('durable collaboration reliability', () => {
   });
 
   it('does not acknowledge a write that failed on disk, including an idempotent retry', () => {
-    const failure = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk unavailable'); });
+    const failure = spySqliteCommits().mockImplementationOnce(() => { throw new Error('disk unavailable'); });
     expect(() => store.send({ ...input(), idempotencyKey: 'disk' })).toThrow('disk unavailable');
     expect(store.inbox('b')).toEqual([]);
     failure.mockRestore();
@@ -58,10 +60,10 @@ describe('durable collaboration reliability', () => {
 
   it('keeps pending messages beyond the historical cap and preserves their sequence at restart', () => {
     const [original] = store.send(input());
-    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const data = readStoredFixture(file);
     data.messages = Array.from({ length: 2100 }, (_, index) => ({ ...original, id: `pending-${index}`, sequence: index + 1 }));
     data.sequence = 2100;
-    fs.writeFileSync(file, JSON.stringify(data));
+    writeStoredFixture(file,data);
     store = new CollaborationStore(file);
     store.send(input());
     store = new CollaborationStore(file);

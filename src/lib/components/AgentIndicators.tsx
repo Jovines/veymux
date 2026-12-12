@@ -101,10 +101,9 @@ function writeFloatingButtonPreference(
   }
 }
 
-function readSafeInset(name: string): number {
-  if (typeof document === 'undefined') return 0;
+function readSafeInset(style: CSSStyleDeclaration, name: string): number {
   const value = Number.parseFloat(
-    getComputedStyle(document.documentElement).getPropertyValue(name),
+    style.getPropertyValue(name),
   );
   return Number.isFinite(value) ? Math.max(0, value) : 0;
 }
@@ -128,23 +127,24 @@ function getMobileAttentionViewport(
   const height = visualViewport?.height ?? window.innerHeight;
   const bounds = containerElement?.getBoundingClientRect();
   const hasContainerBounds = Boolean(bounds && bounds.width > 0 && bounds.height > 0);
+  const style = getComputedStyle(document.documentElement);
   return {
     width,
     height,
     safeTop: Math.max(
-      readSafeInset('--safe-top-inset'),
+      readSafeInset(style, '--safe-top-inset'),
       (hasContainerBounds ? Math.max(0, bounds!.top) : 0) + Math.max(0, occlusionInsets.top ?? 0),
     ),
     safeRight: Math.max(
-      readSafeInset('--safe-right-inset'),
+      readSafeInset(style, '--safe-right-inset'),
       (hasContainerBounds ? Math.max(0, width - bounds!.right) : 0) + Math.max(0, occlusionInsets.right ?? 0),
     ),
     safeBottom: Math.max(
-      readSafeInset('--safe-bottom-inset'),
+      readSafeInset(style, '--safe-bottom-inset'),
       (hasContainerBounds ? Math.max(0, height - bounds!.bottom) : 0) + Math.max(0, occlusionInsets.bottom ?? 0),
     ),
     safeLeft: Math.max(
-      readSafeInset('--safe-left-inset'),
+      readSafeInset(style, '--safe-left-inset'),
       (hasContainerBounds ? Math.max(0, bounds!.left) : 0) + Math.max(0, occlusionInsets.left ?? 0),
     ),
     bottomClearance: bottomClearance ?? (isDesktopLayout ? MOBILE_ATTENTION_EDGE_GAP_PX : 72),
@@ -747,7 +747,10 @@ export function AgentFloatingSessionButtons({
     const syncPositions = () => {
       const next = resolvePositions();
       positionsRef.current = next;
-      setPositions(next);
+      setPositions(previous => previous.attention.x === next.attention.x
+        && previous.attention.y === next.attention.y
+        && previous.running.x === next.running.x
+        && previous.running.y === next.running.y ? previous : next);
     };
     syncPositions();
     window.addEventListener('resize', syncPositions);

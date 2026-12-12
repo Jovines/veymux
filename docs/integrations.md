@@ -23,23 +23,13 @@ TD 提供受限身份、持久事件推送、关联咨询回复，以及会话�
 
 ## 事件存储、容量与维护
 
-实际服务回读 `segmented_event_storage=true`、`event_storage_diagnostics=true` 后，
-事件使用分段存储；API 仍是协议 **1**，`event_id`、每组 sequence、opaque cursor
-和 `durable_received` 语义保持不变。磁盘格式版本不是 API 协议版本。
+实际服务回读 `sqlite_event_storage=true`、`event_storage_diagnostics=true` 后，事件和元数据使用 Node 内置 SQLite；API 仍为协议 **1**，`event_id`、每组 sequence、opaque cursor 和 `durable_received` 语义不变。
 
-`~/.veymux/integration-state/<port>/integrations.json` 是版本 2 的原子索引，保存
-principal、来源去重版本、sequence、保留下界、consumer 水位及分段引用；事件在同目录的
-`integrations.json.segments/*.jsonl` 中。分段不可变，每段有字节数、事件数和 SHA-256。
-先持久写分段，再原子提交索引；没有被已提交索引引用的文件不参与重放。
-ACK、凭据撤销及策略更新只提交索引，不重写事件段，也不受事件字节配额阻断。
-真实磁盘满或 I/O 失败仍会拒绝持久确认，不能把配额独立理解成磁盘写入必定成功。
+`~/.veymux/integration-state/<port>/integrations.json.sqlite` 是唯一可写事件库存。principal、来源去重版本、sequence、保留下界、consumer 水位和事件按记录存储；ACK、凭据撤销和策略修改在 WAL + FULL 事务中提交，未变化事件不重写。已接纳工作的确认与收尾不受新增事件配额阻断，真实磁盘或提交失败仍拒绝确认。
 
-旧版本 1 JSON 首次打开时自动迁移：先保留**原始字节**到
-`integrations.json.v1-backup`，逐条保留原事件及元数据，然后提交版本 2 索引。
-迁移不按新容量裁剪、不补 ACK、不更换身份、凭据、消息或游标，已有 retention gap 也不会
-被掩盖。原件超过新配置预算时仍完整导入，随后告警并对新增事件施加背压。
-迁移须保证只有一个服务写入；不要运行第二个服务或外部写程序同时修改这些文件。
-诊断工具不能再把索引中没有 `events` 数组当作历史丢失；业务统一走订阅 API。
+首次打开自动导入旧版本 1 JSON 或版本 2 分段索引。分段先验证字节数、事件数和 SHA-256，之后连同身份、去重键与消费水位一起提交到 SQLite。原 JSON 及 `.pre-sqlite` 逐字备份、旧 `.segments` 目录保留为恢复输入，不再追加或回收。迁移不按新预算裁剪、不补 ACK、不更换身份或游标，也不掩盖已有 retention gap。升级前应正常停止旧写入者；检测到旧 JSON 后续变化、迁移后数据库缺失或不确定提交时拒绝覆盖。
+
+访问租约、集成会话、批量释放、配置与恢复状态同样使用 SQLite。范围与备份规则见 [应用状态存储](storage.md)。
 
 以下环境变量在**服务启动时**读取，字节数必须是正安全整数：
 
@@ -1559,7 +1549,7 @@ wrapper 负责实际设置 Agent 自己的数据目录、准备 hooks/参数，�
 
 ## 1.4.348：真实提交、事件推送与 tmux 查询
 
-本轮透明性能优化不改变现有接口、JSON journal 格式、保留策略、权限、消息/ACK 语义或默认交互。实际运行服务需升级到 **1.4.348**；不是仅替换 CLI 文件。性能修复无新增权限或配置。
+该历史版本的透明性能优化不改变当时的接口、JSON journal 格式、保留策略、权限、消息/ACK 语义或默认交互。实际运行服务需升级到 **1.4.348**；不是仅替换 CLI 文件。性能修复无新增权限或配置。
 
 - 真实事件/ACK/授权变更采用 copy-on-write，仅复制发生变化的容器与新事件，不再深拷贝整个 journal。内部已提交事实由 store 独占且不修改，公共 page/policy 返回独立副本；调用者修改输入或返回值不影响历史或编码缓存。
 - 未变化事件与元数据复用 UTF-8 编码，按有界向量写入临时文件，不再为大小检查和落盘重复生成全库 JSON，也避免临时巨型 UTF-16 字符串。64 MiB 上限检查覆盖实际待写全部字节。短写、Unicode 字节边界与 EINTR 均保留位置；文件 fsync → 原子 rename → 目录 fsync 后才发布提交结果。中途失败不推进内存 source/consumer 状态，不向订阅者报告成功；重试仍沿原来源/游标。
@@ -1568,7 +1558,7 @@ wrapper 负责实际设置 Agent 自己的数据目录、准备 hooks/参数，�
 - 新鲜 session layout 由一次只读 `list-panes -s` 获取 server/session/window/pane 元数据；常见单窗口的 integration 观察从 5 次 tmux 命令降到 1 次，另行原生进程/锁核验保持。侧栏原有多会话 layout 缓存的数据获取也由 3 次全局查询改为 1 次；缓存仍只服务原有发现用途。没有启用持久 attach/control client，不新增 client、改尺寸、焦点、copy-mode 或发送输入。
 - 同轮已关闭/释放且已确认零承载的后台存在性观察用一次新鲜会话名查询合并。结果仅用于该轮、且 descriptor 完整快照不变时才复用；批量查询失败、记录改变、操作不确定或进行中的生命周期走原逐项核验。显式 get、close/release/restore、实际投递前身份核验不使用该后台结果。
 
-仍是兼容的全量 JSON 快照落盘：真实提交的物理写入量和同步 fsync 等待未变为增量日志或异步存储，慢磁盘仍可能阻塞。不能把隔离基准解释为所有 HTTPS 长尾已解决。服务重启会重建内存索引/编码缓存，首次提交需编码保留事实；不会删除历史换取速度，也不会暂停业务消费者。
+该历史版本仍是兼容的全量 JSON 快照落盘（当前版本已迁至 SQLite）：真实提交的物理写入量和同步 fsync 等待未变为增量日志或异步存储，慢磁盘仍可能阻塞。不能把隔离基准解释为所有 HTTPS 长尾已解决。服务重启会重建内存索引/编码缓存，首次提交需编码保留事实；不会删除历史换取速度，也不会暂停业务消费者。
 
 回归覆盖重复 ACK 零克隆/编码/写入、真实持久提交与中途写入/fsync 失败后重试、短写与 Unicode、64 MiB 精确字节上限、输入/输出不可修改历史、分页/保留缺口/撤权、推送事实等价，以及隔离真实 tmux 的多窗口/分屏/激活 pane/copy-mode 与 client/PID/尺寸不变。Linux 维护机验证不代替 macOS 实机或私有 Agent 的业务验收。生产升级须与共享服务的在途任务和维护窗协调，不能因为收到版本通知就自动重启别人的实验。
 

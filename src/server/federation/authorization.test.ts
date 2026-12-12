@@ -1,5 +1,6 @@
+import { storedFixturePath, readStoredFixture, writeStoredFixture } from '../../../tests/helpers/storedState.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AuthorizationStore, type GrantInput } from './authorization.js';
@@ -78,7 +79,7 @@ describe('target authorization authority', () => {
   });
   it('persists with private permissions and fails closed on corruption', () => {
     const { store, filePath, allowed } = fixture(); const grant = store.grant(read);
-    expect(statSync(filePath).mode & 0o777).toBe(0o600);
+    expect(statSync(storedFixturePath(filePath)).mode & 0o777).toBe(0o600);
     expect(statSync(join(filePath, '..')).mode & 0o777).toBe(0o700);
     const reopened = new AuthorizationStore({ filePath, serviceId: 'C', now: () => 1000 });
     expect(reopened.list()[0].id).toBe(grant.id);
@@ -88,10 +89,10 @@ describe('target authorization authority', () => {
   });
   it('does not accept orphaned or cyclic delegation in persisted data', () => {
     const { store, filePath, allowed } = fixture(); store.grant(read);
-    const data = JSON.parse(readFileSync(filePath, 'utf8')); data.grants[0].parentGrantId = data.grants[0].id;
-    data.grants[0].canDelegate = true; writeFileSync(filePath, JSON.stringify(data));
+    const data = readStoredFixture(filePath); data.grants[0].parentGrantId = data.grants[0].id;
+    data.grants[0].canDelegate = true; writeStoredFixture(filePath,data);
     expect(allowed('session.view')).toBe(false);
-    data.grants[0].parentGrantId = 'missing'; writeFileSync(filePath, JSON.stringify(data)); expect(allowed('session.view')).toBe(false);
+    data.grants[0].parentGrantId = 'missing'; writeStoredFixture(filePath,data); expect(allowed('session.view')).toBe(false);
   });
 });
 

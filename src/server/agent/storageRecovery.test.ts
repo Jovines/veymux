@@ -1,3 +1,5 @@
+import { readStoredFixture } from '../../../tests/helpers/storedState.js';
+import { spySqliteCommits } from '../../../tests/helpers/sqliteCommits.js';
 // @vitest-environment node
 import fs from 'node:fs';
 import os from 'node:os';
@@ -31,12 +33,12 @@ it('keeps task close and delivery receipts writable while new tasks are capacity
 
 it('fsyncs the task decision and outbox before notifying, and never commits a failed decision', () => {
   const file = path.join(dir, 'tasks.json'), store = new CollaborationTaskStore(file), changed = vi.fn(); store.subscribe(changed);
-  vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(() => { throw new Error('flush failed'); });
+  spySqliteCommits().mockImplementationOnce(() => { throw new Error('flush failed'); });
   expect(() => store.create(owner, taskInput, null)).toThrow('flush failed'); expect(store.snapshot()).toEqual([]); expect(changed).not.toHaveBeenCalled();
-  vi.restoreAllMocks(); const fsync = vi.spyOn(fs, 'fsyncSync'); let callsAtNotify = 0;
+  vi.restoreAllMocks(); const fsync = spySqliteCommits(); let callsAtNotify = 0;
   store.subscribe(() => { callsAtNotify = fsync.mock.calls.length; });
   const task = store.create(owner, taskInput, null);
-  expect(callsAtNotify).toBeGreaterThanOrEqual(2); expect(new CollaborationTaskStore(file).get(task.id)?.id).toBe(task.id);
+  expect(callsAtNotify).toBeGreaterThanOrEqual(1); expect(new CollaborationTaskStore(file).get(task.id)?.id).toBe(task.id);
 });
 
 it('reconciles an interrupted Todo launch at startup even above its quota without replaying it', () => {
@@ -77,13 +79,13 @@ it('bounds settled message history by bytes without removing pending messages or
 it('rejects new messages without changing their IDs/sequence or losing pending outcomes, and makes ordinary enqueue durable', () => {
   const file = path.join(dir, 'messages.json'), initial = new CollaborationStore(file);
   const group = initial.save({ name: 'Group', sessionIds: ['sender', 'recipient'] });
-  const fsync = vi.spyOn(fs, 'fsyncSync');
+  const fsync = spySqliteCommits();
   const [message] = initial.send({ groupId: group.id, fromSessionId: 'sender', toSessionIds: ['recipient'], kind: 'message', content: 'Original', idempotencyKey: 'original' });
-  expect(fsync.mock.calls.length).toBeGreaterThanOrEqual(2);
-  const store = new CollaborationStore(file, undefined, { maxBytes: 1 }); const before = fs.readFileSync(file);
+  expect(fsync.mock.calls.length).toBeGreaterThanOrEqual(1);
+  const store = new CollaborationStore(file, undefined, { maxBytes: 1 }); const before = readStoredFixture(file);
   expect(() => store.send({ groupId: group.id, fromSessionId: 'sender', toSessionIds: ['recipient'], kind: 'message', content: 'New', idempotencyKey: 'new' }))
     .toThrow(expect.objectContaining({ code: 'MESSAGE_STORAGE_FULL' }));
-  expect(fs.readFileSync(file)).toEqual(before); store.markDelivered([message!.id]);
+  expect(readStoredFixture(file)).toEqual(before); store.markDelivered([message!.id]);
   expect(new CollaborationStore(file).getMessage(message!.id)).toMatchObject({ id: message!.id, status: 'delivered' });
 });
 
@@ -92,11 +94,11 @@ it('fsyncs inbox cursor confirmation, avoids duplicate writes, and reports I/O f
   const group = store.save({ name: 'Group', sessionIds: ['sender', 'recipient'] });
   store.send({ groupId: group.id, fromSessionId: 'sender', toSessionIds: ['recipient'], kind: 'message', content: 'Original' });
   const cursor = store.page('recipient', { consumer: 'inbox' }).next_cursor;
-  vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(() => { throw new Error('disk flush failed'); });
+  spySqliteCommits().mockImplementationOnce(() => { throw new Error('disk flush failed'); });
   expect(() => store.commitCursor('recipient', cursor, 'inbox')).toThrow('disk flush failed');
   expect(new CollaborationStore(file).page('recipient', { consumer: 'inbox' }).messages).toHaveLength(1);
-  vi.restoreAllMocks(); const fsync = vi.spyOn(fs, 'fsyncSync'); store.commitCursor('recipient', cursor, 'inbox');
-  expect(fsync.mock.calls.length).toBeGreaterThanOrEqual(2);
+  vi.restoreAllMocks(); const fsync = spySqliteCommits(); store.commitCursor('recipient', cursor, 'inbox');
+  expect(fsync.mock.calls.length).toBeGreaterThanOrEqual(1);
   fsync.mockClear(); store.commitCursor('recipient', cursor, 'inbox'); expect(fsync).not.toHaveBeenCalled();
   expect(new CollaborationStore(file).page('recipient', { consumer: 'inbox' }).messages).toEqual([]);
 });

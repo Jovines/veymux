@@ -1,5 +1,6 @@
+import { storedFixtureText, storedFixturePath, readStoredFixture, writeStoredFixture } from '../../../tests/helpers/storedState.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, writeFileSync, statSync, rmSync } from 'node:fs';
+import { mkdtempSync, statSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { RouteInvitationStore } from './routeInvitations.js';
@@ -58,8 +59,8 @@ describe('minimal entry route invitations', () => {
     const f = fixture(), invitation = f.store.create('owner-B', 'C');
     expect(invitation.routeCode).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(invitation.expiresAt).toBe(601000);
-    expect(readFileSync(f.filePath, 'utf8')).not.toContain(invitation.routeCode);
-    expect(statSync(f.filePath).mode & 0o777).toBe(0o600);
+    expect(storedFixtureText(f.filePath)).not.toContain(invitation.routeCode);
+    expect(statSync(storedFixturePath(f.filePath)).mode & 0o777).toBe(0o600);
     expect(f.store.consume(invitation.routeCode, 'phone')).toEqual({ serviceId: 'C' });
     const restarted = new RouteInvitationStore(f.options);
     expect(restarted.allows('phone', 'C')).toBe(true);
@@ -89,14 +90,14 @@ describe('minimal entry route invitations', () => {
   it('binds records to the entry identity and fails closed on corrupt or overprivileged records', () => {
     const f = fixture(), invitation = f.store.create('owner-B', 'C'); f.store.consume(invitation.routeCode, 'phone');
     expect(() => new RouteInvitationStore({ ...f.options, serviceId: 'OTHER' })).toThrow();
-    const data = JSON.parse(readFileSync(f.filePath, 'utf8')); data.invitations[0].actions = ['service:*'];
-    writeFileSync(f.filePath, JSON.stringify(data)); expect(f.store.allows('phone', 'C')).toBe(false);
+    const data = readStoredFixture(f.filePath); data.invitations[0].actions = ['service:*'];
+    writeStoredFixture(f.filePath,data); expect(f.store.allows('phone', 'C')).toBe(false);
     expect(() => f.store.consume('x'.repeat(43), 'phone')).toThrow();
   });
   it('authorizes route-only tickets for one target and revokes pending and active tickets with the issuer', () => {
     const f = fixture();
     const routes = join(f.directory, 'routes.json');
-    writeFileSync(routes, JSON.stringify({ relays: [{ id: 'A', token: 'secret'.repeat(8), targets: ['C', 'D'] }] }));
+    writeStoredFixture(routes,{ relays: [{ id: 'A', token: 'secret'.repeat(8), targets: ['C', 'D'] }] });
     const access = new RouteAccess(routes, f.options.now, (subject, target) => f.options.issuerAllowed(subject) || f.store.allows(subject, target));
     const invitation = f.store.create('owner-B', 'C'); f.store.consume(invitation.routeCode, 'phone');
     const live = access.authenticate(undefined, access.issueRouteTicket('phone', 'C').routeToken)!;

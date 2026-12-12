@@ -1,7 +1,8 @@
+import { readStoredFixture, writeStoredFixture } from '../../../tests/helpers/storedState.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import express from 'express';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { collaborationGroupRoutes } from './collaborationGroupRoutes';
@@ -254,9 +255,9 @@ it('returns a small revision acknowledgement for unchanged history and full data
 it('pages the retained history beyond 500 messages without gaps, overlaps or offset shifts from new arrivals', async () => {
   const f = await fixture(), original = await f.post('seed').then(response => response.json());
   const template = f.store.getMessage(original.id)!;
-  const document = JSON.parse(readFileSync(f.filePath, 'utf8'));
+  const document = readStoredFixture(f.filePath);
   document.messages = Array.from({ length: 760 }, (_, index) => ({ ...template, id: `page-${index}`, sequence: index + 1, createdAt: index + 1, status: 'delivered', content: `message ${index}`, idempotencyKey: `seed-${index}` }));
-  writeFileSync(f.filePath, JSON.stringify(document));
+  writeStoredFixture(f.filePath,document);
   const current = await fixture(f.filePath);
   const page = (query = '') => fetch(`${current.base}/agent/chat?limit=30${query}`).then(response => response.json());
   let result = await page();
@@ -368,11 +369,11 @@ it('keeps chat independent of ordinary groups and preserves explicit replies and
 it('migrates legacy archived chat channels without hiding a same-name ordinary group or losing history', async () => {
   const f = await fixture(), sent = await f.post('保留旧对话').then(r => r.json());
   const channel = f.store.getSessionChat('agent')!;
-  const document = JSON.parse(readFileSync(f.filePath, 'utf8'));
+  const document = readStoredFixture(f.filePath);
   const legacy = document.groups.find((g: { id: string }) => g.id === channel.id);
   delete legacy.sessionChatSessionId; legacy.archivedAt = Date.now();
   document.groups.push({ id: 'ordinary-same-name', name: 'Session 对话 agent', sessionIds: ['agent'], createdAt: 1, updatedAt: 1 });
-  writeFileSync(f.filePath, JSON.stringify(document));
+  writeStoredFixture(f.filePath,document);
   const restarted = await fixture(f.filePath);
   expect(restarted.store.list().map(g => g.id)).toEqual(['ordinary-same-name']);
   expect(restarted.store.getSessionChat('agent')?.id).toBe(channel.id);

@@ -1,5 +1,5 @@
-import { createContext, lazy, Suspense, useCallback, useContext, useState, type ReactNode } from 'react';
-import { useSessionDirectory } from '../../stores/useSessionDirectory';
+import { createContext, lazy, Suspense, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import { useSessionDirectoryStore } from '../../stores/useSessionDirectory';
 import { useTerminalStore } from '../../stores/useTerminalStore';
 import { useSessionCapabilities, useShareAccess } from '../../federation/ShareAccessContext';
 import { resolveMarkdownLocalLinkTarget, type MarkdownLocalLinkTarget } from '../markdown/MarkdownPreview';
@@ -20,14 +20,14 @@ export const useChatFileNavigation = () => useContext(ChatFileNavigationContext)
 export function ChatFileNavigation({ sessionId, canWrite = true, active = true, children }: {
   sessionId: string; canWrite?: boolean; active?: boolean; children: ReactNode;
 }) {
-  const sessions = useSessionDirectory();
+  const directoryCwd = useSessionDirectoryStore(state => state.records.find(session => session.sessionId === sessionId)?.cwd);
   const liveDirectory = useTerminalStore(state => {
     const session = state.sessions.get(sessionId);
     return session?.cwd || session?.directory;
   });
   const access = useShareAccess(), capabilities = useSessionCapabilities();
   const directory = access === undefined
-    ? liveDirectory || sessions.find(session => session.sessionId === sessionId)?.cwd
+    ? liveDirectory || directoryCwd
     : access.directories?.[0]?.path;
   // Markdown resolves relative links beside a source file. Chat prose lives at cwd.
   const filePath = directory ? `${directory.replace(/\/$/, '')}/.veymux-chat.md` : null;
@@ -52,7 +52,8 @@ export function ChatFileNavigation({ sessionId, canWrite = true, active = true, 
     })) return;
     setReference(null); setTarget(resolved);
   }, [active, access, capabilities, filePath]);
-  return <ChatFileNavigationContext.Provider value={{ filePath, open, openReference }}>
+  const contextValue = useMemo(() => ({ filePath, open, openReference }), [filePath, open, openReference]);
+  return <ChatFileNavigationContext.Provider value={contextValue}>
     {children}
     {active && reference && (reference.context?.kind === 'code' || reference.context?.kind === 'directory'
       ? <Suspense fallback={null}><ContextPreview key={`${reference.path}:${reference.reference ?? ''}`} file={reference} close={() => setReference(null)} open={openReference} /></Suspense>

@@ -1,3 +1,4 @@
+import { storedFixturePath } from '../../../tests/helpers/storedState.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,7 +17,7 @@ it('deduplicates injection durably by source/external ID, rejects mismatched req
   expect(() => store.create({ title: '不同内容', idempotencyKey: 'one' })).toThrow('内容不一致');
   expect(store.create({ title: '另一个方向', source: '技术动态', externalId: 'deps' }).id).not.toBe(a.id);
   expect(() => store.create({ title: '危险链接', sourceUrl: 'javascript:alert(1)' })).toThrow('链接');
-  expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  expect(fs.statSync(storedFixturePath(file)).mode & 0o777).toBe(0o600);
 });
 it('persists categories and partial updates without replacing IDs, provenance or manual processing', async () => {
   const collector = store.saveCollector({ name: '每日 TODO', config, processing: { mode: 'manual', sessionId: null, config: null, note: '' } });
@@ -128,7 +129,7 @@ it('runs multiple scheduled directions independently, advances schedules and inj
   expect(injected.source).toBe('项目巡检');
 });
 it('fails closed on corrupt persistent data without overwriting it', () => {
-  fs.writeFileSync(file, '{broken'); expect(() => new TodoStore(file)).toThrow(); expect(fs.readFileSync(file, 'utf8')).toBe('{broken');
+  fs.writeFileSync(file, '{broken'); expect(() => new TodoStore(file)).toThrow(); expect(fs.readFileSync(file,'utf8')).toBe('{broken');
 });
 it('records scheduled validation failures for the user and does not spin on the same due time', async () => {
   vi.useFakeTimers(); vi.setSystemTime(1_000_000);

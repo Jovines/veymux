@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { TerminalOutputActivity } from '../utils/terminalOutputActivity.js';
 const source = fs.readFileSync(new URL('./terminal.ts', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('terminal.ts', source, ts.ScriptTarget.Latest, true);
-function pipeline(mode: 'shell' | 'tmux' = 'shell') {
+function pipeline(mode: 'tmux' = 'tmux') {
   const names = ['processSessionOutput', 'cleanupSession', 'recordSessionOutputActivity', 'startTmuxPaneOutputActivity'];
   const functions = ast.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text ?? '')).map(node => node.getText(ast)).join('\n');
   const session = { mode, oscSniffBuf: '', ptyProcess: { kill() {} }, flowPausedClientTimers: new Map(), flowPausedClients: new Set(), clients: new Map(), autoTitleTerminal: { dispose() {} } };
@@ -20,21 +20,22 @@ function pipeline(mode: 'shell' | 'tmux' = 'shell') {
     updateFocusTrackingFromOutput() {}, sniffOsc: () => ({ agentEvents: [] }), terminalProgramStatus: () => ({ feed: () => ({}), exit: () => ({ changed: false }) }),
     appendAutoTitleContext() {}, searchMetadataForBackend: () => null, broadcastJsonWs() {},
     terminalSamplers: new Map(), cancelLongRunningAutoTitle() {}, lastAgentStatusSnapshots: new Map(), lastGitStatusSnapshots: new Map(),
-    addToHistory: () => 1, globalSessionState: { sessions: [] }, archiveAgentResumeRecord() {},
-    destroyTmuxControl() {}, exitedAtBottom: new Map(), clearHistory() {}, clearTimeout,
+    globalSessionState: { sessions: [] }, archiveAgentResumeRecord() {},
+    destroyTmuxControl() {}, exitedAtBottom: new Map(), clearTimeout,
   });
   vm.runInContext(ts.transpileModule(functions, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
   const data = (data: string, broadcast = true) => context.processSessionOutput('backend', session, data, { broadcast });
-  return { context, session, sessions, broadcastEvent, data };
+  const pane = (data: string) => { if (data) context.recordSessionOutputActivity('backend', session); };
+  return { context, session, sessions, broadcastEvent, data, pane };
 }
 afterEach(() => vi.useRealTimers());
 it('observes a persistent backend without clients, ignores replay/empty data, and disposes on cleanup', () => {
   vi.useFakeTimers(); const p = pipeline();
   p.data('restored history', false); p.data(''); vi.advanceTimersByTime(5000);
   expect(p.broadcastEvent.mock.calls.some(([, event]) => event.type === 'terminal-output-activity')).toBe(false);
-  p.data('live'); vi.advanceTimersByTime(200); p.data('live again'); vi.advanceTimersByTime(400);
+  p.pane('live'); vi.advanceTimersByTime(200); p.pane('live again'); vi.advanceTimersByTime(400);
   expect(p.broadcastEvent.mock.calls.filter(([, event]) => event.type === 'terminal-output-activity').map(([, event]) => event.active)).toEqual([true]);
-  p.context.cleanupSession('backend', { killProcess: true }); p.data('late disposed PTY'); vi.advanceTimersByTime(5000);
+  p.context.cleanupSession('backend', { killProcess: true }); p.pane('late disposed PTY'); vi.advanceTimersByTime(5000);
   expect(p.sessions.size).toBe(0); expect(vi.getTimerCount()).toBe(0);
   expect(p.broadcastEvent.mock.calls.filter(([, event]) => event.type === 'terminal-output-activity')).toHaveLength(1);
 });
@@ -44,7 +45,7 @@ it.skipIf(process.platform === 'win32')('qualifies and expires actual program ou
   try {
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('PTY fixture timeout')), 13000);
-      child.stdout.on('data', data => p.data(data.toString())); child.on('close', exitCode => { clearTimeout(timeout); exitCode === 0 ? resolve() : reject(new Error(`PTY exited ${exitCode}`)); });
+      child.stdout.on('data', data => p.pane(data.toString())); child.on('close', exitCode => { clearTimeout(timeout); exitCode === 0 ? resolve() : reject(new Error(`PTY exited ${exitCode}`)); });
     });
     expect(p.broadcastEvent.mock.calls.filter(([, event]) => event.type === 'terminal-output-activity').map(([, event]) => event.active)).toEqual([true, false]);
   } finally { p.context.cleanupSession('backend', { killProcess: true }); try { child.kill(); } catch { /* already exited */ } }

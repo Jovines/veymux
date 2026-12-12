@@ -50,7 +50,7 @@ import { useTerminalStore } from '../stores/useTerminalStore';
 import { useSidebarStore } from '../stores/useSidebarStore';
 import { useCollaborationPanelDock } from '../stores/useCollaborationPanelDock';
 import { useSessionOrderStore } from '../stores/useSessionOrderStore';
-import { readSessionViewMode } from './chat/sessionViewMode';
+import { readSessionViewMode, resetSessionViewModeState } from './chat/sessionViewMode';
 
 const originalSetTerminalSession = useTerminalStore.getState().setTerminalSession;
 
@@ -86,6 +86,7 @@ describe('MultiTerminalView session recovery and keyboard ownership', () => {
       addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
     })));
     useTerminalStore.setState({ sessions: new Map(), activeSessionId: null, setTerminalSession: originalSetTerminalSession });
+    resetSessionViewModeState();
     useSidebarStore.setState({ leftOpen: false, rightOpen: false, groupByFolder: false });
     useCollaborationPanelDock.setState({ activePaneId: null, docks: {}, hosts: {} });
     useSessionOrderStore.setState({ collaborationGroups: [] });

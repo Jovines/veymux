@@ -1,3 +1,4 @@
+import { writeStoredFixture, storedFixtureText } from '../../../tests/helpers/storedState.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -39,7 +40,7 @@ it('creates a self automation through the real CLI with a stale backend and surv
   });
   try {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    fs.writeFileSync(path.join(stateDirectory, 'server.json'), JSON.stringify({ pid: process.pid, host: '127.0.0.1', scheme: 'http', port: (server.address() as { port: number }).port, localApiToken: 'isolated-test-token' }));
+    writeStoredFixture(path.join(stateDirectory, 'server.json'),{ pid: process.pid, host: '127.0.0.1', scheme: 'http', port: (server.address() as { port: number }).port, localApiToken: 'isolated-test-token' });
     const preload = path.join(directory, 'preload.mjs');
     fs.writeFileSync(preload, "import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; os.homedir = () => process.env.VEYMUX_COLLAB_TEST_DIRECTORY; syncBuiltinESMExports();");
     const tmux = path.join(directory, 'tmux-fixture');
@@ -57,10 +58,10 @@ it('creates a self automation through the real CLI with a stale backend and surv
       child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
     });
     expect(result.code).toBe(0);
-    expect(result.stderr).toBe('');
+    expect(result.stderr.replace(/\(node:\d+\) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(?:\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)\n)?/g,'')).toBe('');
     expect(JSON.parse(result.stdout)).toMatchObject({ automation: { id: 'created-task', targetSessionId: 'original-peer' } });
     expect(created).toMatchObject({ name: 'self review', prompt: 'check team', enabled: true, schedule: { kind: 'interval', everyMinutes: 30 } });
-    expect(fs.readFileSync(groupsFile, 'utf8')).toBe(legacy);
+    expect(storedFixtureText(groupsFile)).toBe(legacy);
     expect(resolveCollaborationSessionId({ backendSessionId: 'obsolete-backend' }, records, routing)).toBeNull();
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

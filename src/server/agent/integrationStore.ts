@@ -129,7 +129,7 @@ export class IntegrationStore {
     for (const listener of this.listeners) { try { listener(); } catch { /* Subscription reports its own failure. */ } }
   }
   storageStatus() {
-    return { format: 'segmented-v2' as const, event_bytes: this.eventBytes, max_event_bytes: this.maxBytes,
+    return { format: 'sqlite-v1' as const, event_bytes: this.eventBytes, max_event_bytes: this.maxBytes,
       max_group_event_bytes: this.maxGroupBytes,
       group_usage: [...this.groupBytes].map(([group_id, event_bytes]) => ({ group_id, event_bytes, events: this.groupEvents.get(group_id)!.length })),
       metadata_bytes: this.journal.metadataBytes, metadata_warn_bytes: this.metadataWarnBytes,

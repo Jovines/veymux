@@ -1,12 +1,11 @@
 import { jsonDraft, cloneJsonValue } from '../utils/jsonDraft.js';
 import { SqliteDocumentStore } from '../utils/sqliteDocumentStore.js';
-import fs from 'node:fs';
 import { activeCollection, assertCollectionWrite, beginCollection as reserveCollection, collectionKey, finishCollection as commitCollection, previousCollection, sourceKey } from './collection.js';
 import type { CollectorFinishInput, CollectorTriggerInput } from './types.js';
 import { TodoError } from './errors.js';
 export { TodoError } from './errors.js';
 import { canClaimTodo } from './claimEligibility.js';
-import { JsonStorageBudget, type JsonStorageOptions } from '../utils/jsonStorageBudget.js';
+import { type JsonStorageOptions } from '../utils/jsonStorageBudget.js';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { nextAutomationRunAt, normalizeAutomationSchedule } from '../agent/automationStore.js';
 import { COLLECTOR_PROTOCOL_VERSION, isTodoCategory, type TodoUpdateInput, type TodoCollector, type TodoCreateInput, type TodoHandoffInput, type TodoItem, type TodoLaunchConfig, type TodoProcessing, type TodoRun, type TodoSessionPolicy, type TodoSnapshot } from './types.js';
@@ -46,16 +45,13 @@ export function collectionSessionPolicy(input?: Partial<TodoSessionPolicy>): Tod
 const blank = (): Document => ({ version: 1, todos: [], collectors: [], runs: [], requests: {}, defaults: { agentSlug: '', command: '', cwd: '', prompt: '' } });
 export class TodoStore {
   private doc: Document = blank();
-  private storage: JsonStorageBudget;
-  private database?: SqliteDocumentStore;
+  private database: SqliteDocumentStore;
   constructor(file: string, options: JsonStorageOptions = {}) {
-    this.storage = new JsonStorageBudget(file, 'todos', 'VEYMUX_TODO_STORAGE_MAX_BYTES', 32 * 1024 * 1024,
-      () => new TodoError('待办新增内容已达容量上限；可完成或释放已有工作，或调整 VEYMUX_TODO_STORAGE_MAX_BYTES', 409), options);
-    if (options.backend === 'sqlite') this.database = new SqliteDocumentStore(file, 'todos', 'VEYMUX_TODO_STORAGE_MAX_BYTES', 32 * 1024 * 1024,
+    this.database = new SqliteDocumentStore(file, 'todos', 'VEYMUX_TODO_STORAGE_MAX_BYTES', 32 * 1024 * 1024,
       () => new TodoError('待办新增内容已达容量上限；可完成或释放已有工作', 409), { ...options, immutableRecords: true },
       value => { const doc = value as Partial<Document>; if (!doc || doc.version !== 1 || !Array.isArray(doc.todos) || !Array.isArray(doc.collectors) || !Array.isArray(doc.runs) || !doc.requests || !doc.defaults) throw new Error('Invalid legacy Todo document'); });
     try {
-      const doc = this.database ? this.database.read<Document>() ?? this.doc : JSON.parse(fs.readFileSync(file, 'utf8')) as Document;
+      const doc = this.database.read<Document>() ?? this.doc;
       if (doc.version !== 1 || !Array.isArray(doc.todos) || !Array.isArray(doc.collectors) || !Array.isArray(doc.runs) || !doc.requests || !doc.defaults) throw new Error('无效的 Todo 数据文件');
       this.doc = doc;
       // Never replay an unconfirmed terminal operation after restart.
@@ -69,16 +65,15 @@ export class TodoStore {
       }, true);
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
-  storageStatus() { return this.database?.status() ?? this.storage.status(); }
+  storageStatus() { return this.database.status(); }
   close(): void { this.database?.close(); }
   private transaction<T>(change: (doc: Document) => T, control = false): T {
-    const draft = this.database ? jsonDraft(this.doc) : undefined;
+    const draft = jsonDraft(this.doc);
     let next = draft?.value ?? structuredClone(this.doc);
     const result = change(next);
     const output = draft ? draft.unwrap(result) : result;
     if (draft) next = draft.finish();
-    if (this.database) this.database.write(next, control);
-    else this.storage.write(JSON.stringify(next), control);
+    this.database.write(next, control);
     this.doc = next; return structuredClone(output);
   }
   openCount(collectorId?: string): number { return this.doc.todos.filter(t => t.status === 'open' && (!collectorId || t.collectorId === collectorId)).length; }

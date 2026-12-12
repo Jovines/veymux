@@ -1,5 +1,4 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import { readSqliteValue, writeSqliteValue } from './sqliteValue.js';
 import {
   compareVersions,
   verifyRunningVeymuxInstallation,
@@ -217,7 +216,7 @@ export class VeymuxAutoUpdateManager {
     const stateFilePath = this.dependencies.stateFilePath;
     if (!stateFilePath) return fallback;
     try {
-      const value = JSON.parse(fs.readFileSync(stateFilePath, 'utf8')) as Partial<VeymuxUpdateState>;
+      const value = readSqliteValue<Partial<VeymuxUpdateState>>(stateFilePath) ?? {};
       if (typeof value.latestVersion !== 'string') return fallback;
       if (compareVersions(this.dependencies.currentVersion, value.latestVersion) >= 0) return fallback;
       if (value.status !== 'ready' && value.status !== 'restarting' && value.status !== 'error') return fallback;
@@ -244,10 +243,7 @@ export class VeymuxAutoUpdateManager {
     const stateFilePath = this.dependencies.stateFilePath;
     if (!stateFilePath) return;
     try {
-      fs.mkdirSync(path.dirname(stateFilePath), { recursive: true, mode: 0o700 });
-      const temporaryPath = `${stateFilePath}.${process.pid}.tmp`;
-      fs.writeFileSync(temporaryPath, `${JSON.stringify(this.state, null, 2)}\n`, { mode: 0o600 });
-      fs.renameSync(temporaryPath, stateFilePath);
+      writeSqliteValue(stateFilePath, this.state);
     } catch (error) {
       this.dependencies.log?.(`[auto-update] failed to persist state: ${error instanceof Error ? error.message : String(error)}`);
     }

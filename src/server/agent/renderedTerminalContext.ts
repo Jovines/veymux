@@ -35,10 +35,14 @@ export class RenderedTerminalContext {
   write(data: string, onParsed?: (text: string) => void): void {
     if (this.disposed) return;
     const terminal = this.terminal;
+    if (!onParsed) {
+      terminal.write(data);
+      return;
+    }
     const generation = this.generation;
     terminal.write(data, () => {
       if (this.disposed || generation !== this.generation || terminal !== this.terminal) return;
-      onParsed?.(this.read());
+      onParsed(this.read());
     });
   }
 

@@ -14,6 +14,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { v4 as uuidv4 } from 'uuid';
 import { useTerminalStore } from '../../stores/useTerminalStore';
+import { useShallow } from 'zustand/react/shallow';
 import { buildAtomicTerminalReplay } from '../../terminal/replayPresentation';
 import { buildTmuxScreenReplacement } from '../../terminal/tmuxScreenPresentation';
 import { buildTmuxDefaultColorReplies } from '../../terminal/tmuxColors';
@@ -277,7 +278,18 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const [mobileCompressionPreparation, setMobileCompressionPreparation] = React.useState<VideoCompressionPreparationState | null>(null);
   const [mobileCompressionError, setMobileCompressionError] = React.useState<string | null>(null);
 
-  const terminalState = useTerminalStore((state) => state.sessions.get(sessionId));
+  const terminalState = useTerminalStore(useShallow((state) => {
+    const s = state.sessions.get(sessionId);
+    if (!s) return null;
+    return {
+      terminalSessionId: s.terminalSessionId,
+      mode: s.mode,
+      activeProgram: s.activeProgram,
+      bufferChunks: s.bufferChunks,
+      isConnecting: s.isConnecting,
+      tmuxSessionName: s.tmuxSessionName,
+    };
+  }));
   const {
     setTerminalSession,
     setConnecting,
@@ -314,7 +326,8 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const isConnecting = terminalState?.isConnecting ?? false;
   const terminalSessionId = terminalSessionRef;
   const handleDirectoryLinkActivate = React.useCallback(async (pathText: string, line?: number) => {
-    const path = resolveTerminalPath(pathText, terminalState?.cwd || terminalState?.directory);
+    const liveSession = useTerminalStore.getState().sessions.get(sessionId);
+    const path = resolveTerminalPath(pathText, liveSession?.cwd || liveSession?.directory);
     if (!path) return;
     let targetPath = path;
     let kind: 'directory' | 'file' = 'directory';
@@ -335,7 +348,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       // Terminal output can outlive a deleted/moved path. Keep that stale text
       // harmless and leave the user's current sidebar context untouched.
     }
-  }, [terminalState?.cwd, terminalState?.directory]);
+  }, [sessionId]);
   const desiredSessionMode: TerminalMode = expectedMode ?? terminalState?.mode ?? 'shell';
   const desiredTmuxSessionName = desiredSessionMode === 'tmux'
     ? (expectedTmuxSessionName ?? terminalState?.tmuxSessionName ?? null)
@@ -823,23 +836,37 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     return () => window.removeEventListener('termfontchange', handleFontChange);
   }, [sessionId, terminalSettings.fontSize]);
 
+  const wasDocumentVisibleRef = React.useRef(
+    typeof document !== 'undefined' ? !document.hidden && isWorkspaceActive() : true
+  );
   // 页面可见性 / 窗口焦点只维护本组件的 focus 状态。真正的恢复刷新和 WS
   // 探测统一由下面的 resumeRequestToken 广播处理，所有 session 走同一条路径。
   React.useEffect(() => {
     const handleVisibility = () => {
       const visible = !document.hidden && isWorkspaceActive();
+      const becameVisible = visible && !wasDocumentVisibleRef.current;
+      wasDocumentVisibleRef.current = visible;
       setIsDocumentVisible(visible);
       if (visible && isActive) {
         scheduleDesktopResumeFocus('visibility');
+        if (becameVisible && isLayoutVisibleRef.current && (isMobileRef.current || document.hasFocus())) {
+          terminalControllerRef.current?.ensureSizeMatches?.('visibility');
+        }
       }
     };
     const handlePageShow = (event: PageTransitionEvent) => {
       if (!isActive) return;
       scheduleDesktopResumeFocus(event.persisted ? 'bfcache' : 'pageshow');
+      if (isLayoutVisibleRef.current && !document.hidden && isWorkspaceActive() && (isMobileRef.current || document.hasFocus())) {
+        terminalControllerRef.current?.ensureSizeMatches?.(event.persisted ? 'bfcache' : 'pageshow');
+      }
     };
     const handleWindowFocus = () => {
       setIsWindowFocused(true);
       scheduleDesktopResumeFocus('window-focus');
+      if (isActiveRef.current && isLayoutVisibleRef.current && !document.hidden && isWorkspaceActive()) {
+        terminalControllerRef.current?.ensureSizeMatches?.('window-focus');
+      }
     };
     const handleWindowBlur = () => {
       setIsWindowFocused(false);
@@ -1947,6 +1974,9 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       const isMouseWheelSeq = /^(\x1b\[<6[45];[0-9]+;[0-9]+M)+$/.test(data);
 
       if (!terminalResponse && Date.now() < suppressInputUntilRef.current) return Promise.resolve(false);
+      if (!terminalResponse && !isMouseOrFocusSeq && isActiveRef.current) {
+        terminalControllerRef.current?.ensureSizeMatches?.('input');
+      }
 
       let payload = data;
       let modifierConsumed = options?.consumeModifier ?? false;
@@ -2764,6 +2794,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
               isLayoutVisible={isLayoutVisible}
               isActive={isActive}
               chunks={viewportChunks}
+              imperativeOutput={!(isTmuxMode && tmuxScreenSessionId !== sessionId)}
               onInput={handleViewportInput}
               onResize={handleViewportResize}
               onFlowControl={handleFlowControl}

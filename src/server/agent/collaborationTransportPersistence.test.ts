@@ -1,3 +1,5 @@
+import { spySqliteCommits } from '../../../tests/helpers/sqliteCommits.js';
+import { readStoredFixture, writeStoredFixture } from '../../../tests/helpers/storedState.js';
 // @vitest-environment node
 import fs from 'node:fs';
 import os from 'node:os';
@@ -25,12 +27,12 @@ afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); fs.rmSync(directory,
 
 it('bounds full-history writes globally during repeated local and remote checks, including after upgrade/restart', () => {
   // Use the existing on-disk format with a large history; no manual migration.
-  const legacy = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const legacy = readStoredFixture(file);
   legacy.messages.push({ ...legacy.messages[0], id: 'history', status: 'delivered', content: 'x'.repeat(10_000_000) });
-  fs.writeFileSync(file, JSON.stringify(legacy));
+  writeStoredFixture(file,legacy);
   store = new CollaborationStore(file);
   const changed = vi.fn(); store.subscribe(changed);
-  const write = vi.spyOn(fs, 'writeFileSync');
+  const write = spySqliteCommits();
   const stringify = vi.spyOn(JSON, 'stringify');
   for (let i = 1; i <= 119; i++) {
     vi.setSystemTime(100_000 + i * 500);
@@ -55,7 +57,7 @@ it('does not amplify a blocked terminal check into a write/notification feedback
   store.recordTransport(ids[0], diagnostic({ write_stage: 'paste_attempted', next_retry_at: null }), true);
   const write = vi.fn(), resolve = vi.fn(async () => ({ state: 'ready' as const, write }));
   const worker = new CollaborationDeliveryWorker({ store, isLocal: id => id === 'local', resolve, onError: error => { throw error; } });
-  const rename = vi.spyOn(fs, 'renameSync');
+  const rename = spySqliteCommits();
   worker.start();
   try {
     await vi.advanceTimersByTimeAsync(10_000);
@@ -73,7 +75,7 @@ it.each([
   { write_resolution: { action: 'retry' as const, attempt: 1, at: 100_001 } },
 ])('immediately saves changed delivery/recovery facts: %j', patch => {
   vi.setSystemTime(100_001);
-  const write = vi.spyOn(fs, 'renameSync');
+  const write = spySqliteCommits();
   store.recordTransport(ids[0], diagnostic(patch));
   expect(write).toHaveBeenCalledTimes(1);
   expect(new CollaborationStore(file).diagnostic(ids[0])).toMatchObject(patch);
@@ -81,9 +83,9 @@ it.each([
 
 it('never throttles a requested durable pre-write barrier, including an identical diagnostic', () => {
   const current = store.diagnostic(ids[0])!;
-  const fsync = vi.spyOn(fs, 'fsyncSync');
+  const fsync = spySqliteCommits();
   store.recordTransport(ids[0], current, true);
-  expect(fsync).toHaveBeenCalledTimes(2);
+  expect(fsync).toHaveBeenCalledTimes(1);
   fsync.mockImplementationOnce(() => { throw new Error('disk unavailable'); });
   expect(() => store.recordTransport(ids[0], current, true)).toThrow('disk unavailable');
 });
@@ -114,7 +116,7 @@ it('skips identical diagnostics and snapshots, even when a checkpoint would be d
   store.setSnapshot(ids[0], 'same screen');
   const current = store.diagnostic(ids[0])!;
   vi.setSystemTime(200_000);
-  const write = vi.spyOn(fs, 'renameSync');
+  const write = spySqliteCommits();
   for (let i = 0; i < 50; i++) { store.recordTransport(ids[0], current); store.setSnapshot(ids[0], 'same screen'); }
   expect(write).not.toHaveBeenCalled();
 });
