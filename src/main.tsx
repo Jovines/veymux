@@ -11,7 +11,7 @@ const App = lazy(() => import('./App'));
 const DagPlayground = lazy(() => import('./lib/components/sidebar/DagPlayground').then((module) => ({ default: module.DagPlayground })));
 const DiffLab = lazy(() => import('./lib/components/sidebar/DiffLab').then((module) => ({ default: module.DiffLab })));
 const DiffReviewLab = lazy(() => import('./lib/components/sidebar/DiffReviewLab').then((module) => ({ default: module.DiffReviewLab })));
-import { ErrorBoundary } from './lib/components/ui/ErrorBoundary';
+import { ErrorBoundary, removeFailedPreloadLink } from './lib/components/ui/ErrorBoundary';
 import { syncInitialViewportCssVars } from './lib/hooks/useViewportHeight';
 import { I18nProvider } from './lib/i18n';
 import { SessionNoticeBridge, SessionNoticeCenter } from './lib/components/SessionNotice';
@@ -27,6 +27,9 @@ import { StartupHandoff, StartupScreen } from './lib/components/StartupScreen';
 syncInitialViewportCssVars();
 installEncryptedFetch();
 installCollaborationEnrollment();
+window.addEventListener('vite:preloadError', (event) => {
+  removeFailedPreloadLink((event as Event & { payload?: unknown }).payload);
+});
 if (window.parent === window) setupPwaUpdateReload();
 const initialService = savedConnection();
 // Fetch the renderer while an existing device establishes its encrypted channel.

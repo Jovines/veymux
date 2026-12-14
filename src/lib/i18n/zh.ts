@@ -1595,6 +1595,7 @@ export const zh: TranslationDictionary = {
   errorBoundary: {
     title: '出现了一些问题',
     unexpected: '发生意外错误',
+    assetLoadHint: '页面资源加载失败，可能是网络中断或服务已更新，请刷新重试。',
     retry: '重试',
     copyDetails: '复制错误信息',
     copied: '已复制',

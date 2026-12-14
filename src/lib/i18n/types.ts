@@ -1612,6 +1612,7 @@ export type TranslationDictionary = {
   errorBoundary: {
     title: string;
     unexpected: string;
+    assetLoadHint: string;
     retry: string;
     copyDetails: string;
     copied: string;

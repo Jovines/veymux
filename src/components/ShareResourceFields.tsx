@@ -1,14 +1,20 @@
 import { createPortal } from 'react-dom';
-import { useRef } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useKeyboardLayer } from '../lib/hooks/useKeyboardLayer';
-import { useEffect, useState } from 'react';
 import { Folder, Monitor, RefreshCw, Smartphone, X } from 'lucide-react';
 import type { ShareResources } from '../server/shared/shareResources';
 import { listAndroidDevices, type AndroidDevice } from '../lib/android/api';
 import { sharedAndroidDeviceOptions, selectSharedAndroidDevice } from '../lib/android/sharedDeviceOptions';
 import { computerPreferences, type ComputerProfile } from '../lib/computer/preferences';
-import { FileTree } from '../lib/components/sidebar/FileTree';
+import { ErrorBoundary } from '../lib/components/ui/ErrorBoundary';
 import { useSidebarStore } from '../lib/stores/useSidebarStore';
+const loadFileTree = () => import('../lib/components/sidebar/FileTree').then(module => ({ default: module.FileTree }));
+function DirectoryBrowser({ rootPath, onDirectoryRoot }: { rootPath: string; onDirectoryRoot: (path: string) => void }) {
+  // A fresh lazy per open lets closing and reopening retry a failed import;
+  // React.lazy caches rejections for the lifetime of the instance.
+  const [Tree] = useState(() => lazy(loadFileTree));
+  return <ErrorBoundary fallback={<p className="px-4 py-6 text-xs text-muted-foreground">目录浏览器暂时无法加载，请关闭后直接填写目录路径。</p>}><Suspense fallback={<p className="px-4 py-6 text-xs text-muted-foreground">正在打开目录…</p>}><Tree rootPath={rootPath} directoriesOnly selectedFilePath={null} onFileSelect={() => {}} onDirectoryRoot={onDirectoryRoot} /></Suspense></ErrorBoundary>;
+}
 const select = 'min-h-11 rounded-lg border border-border bg-background px-2 text-sm';
 const action = 'min-h-11 rounded-lg px-3 text-sm hover:bg-surface-2 disabled:opacity-50';
 export function ShareResourceFields({ value, onChange, expanded = false }: { value: ShareResources; onChange: (value: ShareResources) => void; expanded?: boolean }) {
@@ -41,7 +47,7 @@ export function ShareResourceFields({ value, onChange, expanded = false }: { val
     if (!value.directories?.some(d => d.path === path)) onChange({ ...value, directories: [...value.directories ?? [], { path, access: 'read' }] });
     setDirectory(''); setError('');
   };
-  if (browse) return createPortal(<div className="fixed inset-0 z-popover flex items-end justify-center bg-[var(--app-backdrop)] p-3 backdrop-blur-sm sm:items-center" onMouseDown={e => { if (e.target === e.currentTarget) setBrowse(false); }}><div ref={browserPanel} tabIndex={-1} role="dialog" aria-modal="true" aria-label="选择共享目录" className="flex max-h-[min(80dvh,640px)] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-border bg-surface text-foreground shadow-xl outline-none"><div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-2"><span className="text-sm font-medium">选择共享目录</span><button type="button" className={action} onClick={() => setBrowse(false)}>取消</button></div><p className="shrink-0 break-all px-4 py-3 text-xs text-muted-foreground">{browseRoot}</p><div className="min-h-0 flex-1 overflow-auto"><FileTree rootPath={browseRoot} directoriesOnly selectedFilePath={null} onFileSelect={() => {}} onDirectoryRoot={setBrowseRoot} /></div><div className="shrink-0 border-t border-border p-3 pb-[max(12px,env(safe-area-inset-bottom))]"><button type="button" className={`${action} w-full bg-primary text-primary-foreground`} onClick={() => { if (!value.directories?.some(d => d.path === browseRoot)) onChange({ ...value, directories: [...value.directories ?? [], { path: browseRoot, access: 'read' }] }); setBrowse(false); }}>共享此目录及其子目录</button></div></div></div>, document.body);
+  if (browse) return createPortal(<div className="fixed inset-0 z-popover flex items-end justify-center bg-[var(--app-backdrop)] p-3 backdrop-blur-sm sm:items-center" onMouseDown={e => { if (e.target === e.currentTarget) setBrowse(false); }}><div ref={browserPanel} tabIndex={-1} role="dialog" aria-modal="true" aria-label="选择共享目录" className="flex max-h-[min(80dvh,640px)] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-border bg-surface text-foreground shadow-xl outline-none"><div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-2"><span className="text-sm font-medium">选择共享目录</span><button type="button" className={action} onClick={() => setBrowse(false)}>取消</button></div><p className="shrink-0 break-all px-4 py-3 text-xs text-muted-foreground">{browseRoot}</p><div className="min-h-0 flex-1 overflow-auto"><DirectoryBrowser rootPath={browseRoot} onDirectoryRoot={setBrowseRoot} /></div><div className="shrink-0 border-t border-border p-3 pb-[max(12px,env(safe-area-inset-bottom))]"><button type="button" className={`${action} w-full bg-primary text-primary-foreground`} onClick={() => { if (!value.directories?.some(d => d.path === browseRoot)) onChange({ ...value, directories: [...value.directories ?? [], { path: browseRoot, access: 'read' }] }); setBrowse(false); }}>共享此目录及其子目录</button></div></div></div>, document.body);
 
   return <fieldset className="space-y-2"><legend className="mb-2 text-sm font-medium">附带侧栏功能 <span className="text-xs font-normal text-muted-foreground">可选</span></legend>
     <details open={expanded || undefined} className="rounded-xl border border-border px-3"><summary className="min-h-11 cursor-pointer py-3 text-sm"><Smartphone size={15} className="mr-2 inline" />手机设备 <span className="text-muted-foreground">{selectedPhoneCount ? `已选 ${selectedPhoneCount} 台` : '未分享'}</span></summary><div className="space-y-2 pb-3">{phoneOptions.map(({ device: phone, serials, access }) => {

@@ -1,10 +1,44 @@
 import React from 'react';
 import { useI18n } from '../../i18n';
+import { reloadForErrorRecovery } from '../../utils/pwaUpdate';
+
+const ASSET_PRELOAD_ERROR_PATTERNS = [
+  /unable to preload css for/i,
+  /failed to fetch dynamically imported module/i,
+  /importing a module script failed/i,
+  /error loading dynamically imported module/i,
+  /loading(?: css)? chunk [\w-]+ failed/i,
+];
+
+const PRELOAD_CSS_PREFIX = /^Unable to preload CSS for (.+)$/;
+
+export function isAssetPreloadError(error: Error | null | undefined): boolean {
+  if (!error) return false;
+  if (error.name === 'ChunkLoadError') return true;
+  const message = error.message || '';
+  return ASSET_PRELOAD_ERROR_PATTERNS.some((pattern) => pattern.test(message));
+}
+
+export function removeFailedPreloadLink(error: unknown, root: ParentNode | null = typeof document !== 'undefined' ? document.head : null): boolean {
+  if (!root || !(error instanceof Error)) return false;
+  const match = PRELOAD_CSS_PREFIX.exec(error.message);
+  if (!match) return false;
+  const href = match[1];
+  let removed = false;
+  for (const link of root.querySelectorAll('link[rel="stylesheet"]')) {
+    if (link.getAttribute('href') === href) {
+      link.remove();
+      removed = true;
+    }
+  }
+  return removed;
+}
 
 interface ErrorBoundaryState {
   hasError: boolean;
   error: Error | null;
   componentStack: string;
+  caughtAt: string;
 }
 
 interface ErrorBoundaryProps {
@@ -58,16 +92,23 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-function ErrorFallback({ error, componentStack }: { error: Error | null; componentStack: string }) {
+function ErrorFallback({ error, componentStack, caughtAt }: { error: Error | null; componentStack: string; caughtAt: string }) {
   const { t } = useI18n();
   const [copyState, setCopyState] = React.useState<'idle' | 'copied' | 'failed'>('idle');
+  const [reloading, setReloading] = React.useState(false);
+  const assetLoadError = isAssetPreloadError(error);
   const handleCopy = async () => {
     const diagnostic = buildErrorDiagnostic(error, componentStack, {
       url: window.location.href,
       userAgent: navigator.userAgent,
-      capturedAt: new Date().toISOString(),
+      capturedAt: caughtAt || new Date().toISOString(),
     });
     setCopyState(await copyText(diagnostic) ? 'copied' : 'failed');
+  };
+  const handleRetry = () => {
+    if (reloading) return;
+    setReloading(true);
+    void reloadForErrorRecovery().catch(() => { /* Recovery is best-effort. */ }).finally(() => setReloading(false));
   };
   return (
     <div className="flex h-full items-center justify-center p-4">
@@ -80,7 +121,7 @@ function ErrorFallback({ error, componentStack }: { error: Error | null; compone
         <div className="space-y-1">
           <h3 className="font-medium text-foreground">{t('errorBoundary.title')}</h3>
           <p className="text-sm text-muted-foreground">
-            {error?.message || t('errorBoundary.unexpected')}
+            {assetLoadError ? t('errorBoundary.assetLoadHint') : (error?.message || t('errorBoundary.unexpected'))}
           </p>
         </div>
         <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
@@ -97,8 +138,9 @@ function ErrorFallback({ error, componentStack }: { error: Error | null; compone
           </button>
           <button
             type="button"
-            onClick={() => window.location.reload()}
-            className="rounded-full bg-primary px-5 py-2.5 text-sm font-medium text-primary-foreground shadow-sm transition-all hover:bg-primary/90 active:scale-[0.97]"
+            disabled={reloading}
+            onClick={handleRetry}
+            className="rounded-full bg-primary px-5 py-2.5 text-sm font-medium text-primary-foreground shadow-sm transition-all hover:bg-primary/90 active:scale-[0.97] disabled:opacity-60"
           >
             {t('errorBoundary.retry')}
           </button>
@@ -113,6 +155,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     hasError: false,
     error: null,
     componentStack: '',
+    caughtAt: '',
   };
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
@@ -120,11 +163,13 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       hasError: true,
       error,
       componentStack: '',
+      caughtAt: new Date().toISOString(),
     };
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
     console.error('Terminal error caught by boundary:', error, errorInfo);
+    removeFailedPreloadLink(error);
     this.setState({ componentStack: errorInfo.componentStack ?? '' });
   }
 
@@ -133,7 +178,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       if (this.props.fallback) {
         return this.props.fallback;
       }
-      return <ErrorFallback error={this.state.error} componentStack={this.state.componentStack} />;
+      return <ErrorFallback error={this.state.error} componentStack={this.state.componentStack} caughtAt={this.state.caughtAt} />;
     }
     return this.props.children;
   }

@@ -7,7 +7,7 @@ import {createInviteLink} from './inviteLink';
 import { hasIndependentConnectionRoute, type ConnectionRecord } from '../../server/federation/connectionModel';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => { const request = vi.fn(), fetch = vi.fn(); return { request, fetch, connect: vi.fn(), retryDirect: vi.fn(), authenticate:vi.fn(), invalidate: vi.fn(), saved: vi.fn(), accessProps: {} as Record<string, any>, client: { request, fetch, targetPeerId: 'service',closed:false } }; });
+const mocks = vi.hoisted(() => { const request = vi.fn(), fetch = vi.fn(); return { request, fetch, connect: vi.fn(), retryDirect: vi.fn(), authenticate:vi.fn(), invalidate: vi.fn(), saved: vi.fn(), accessProps: {} as Record<string, any>, accessError: null as Error | null, client: { request, fetch, targetPeerId: 'service',closed:false } }; });
 vi.mock('./browserIntegration', () => ({
   SECURE_STATE_EVENT: 'veymux:secure-state',
   preferDirectConnection: vi.fn(), currentConnectionPath: () => 'direct', connectionRoutes: () => [],
@@ -25,7 +25,7 @@ vi.mock('./deviceAuthorization', async importOriginal => {
   const original = await importOriginal<typeof import('./deviceAuthorization')>();
   return { ...original, readDeviceAuthorization: (client: Parameters<typeof original.readDeviceAuthorization>[0], options: Parameters<typeof original.readDeviceAuthorization>[1]) => original.readDeviceAuthorization(client, { ...options, maxAgeMs: 0 }) };
 });
-vi.mock('../../components/FederationAccess', () => ({ default: (props: Record<string, any>) => { mocks.accessProps = props; return <div>Service management<button onClick={props.onClose}>Close management</button></div>; } }));
+vi.mock('../../components/FederationAccess', () => ({ default: (props: Record<string, any>) => { if (mocks.accessError) throw mocks.accessError; mocks.accessProps = props; return <div>Service management<button onClick={props.onClose}>Close management</button></div>; } }));
 const sharedClients: unknown[] = [];
 vi.mock('./SessionAccessView', () => ({ SessionAccessView: ({ client }: { client: unknown }) => { sharedClients.push(client); return <div>Shared terminal</div>; } }));
 vi.mock('../components/auth/LoginScreen', () => ({ LoginScreen: (props: Record<string, any>) => <div>Password login<span>{props.serviceOrigin}</span><button disabled={!props.focusEnabled} onClick={props.onManageServices}>Manage before login</button></div> }));
@@ -609,6 +609,32 @@ describe('native target display without authorization side effects', () => {
     await screen.findByText('Service management');
     expect(mocks.accessProps.currentServiceName).toBe('Newer target');
   });
+});
+
+it('contains a FederationAccess render error inside a local boundary without unmounting the workspace', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const preventExpectedError = (event: ErrorEvent) => event.preventDefault();
+  window.addEventListener('error', preventExpectedError);
+  const unmounted = vi.fn();
+  function ActiveTerminal() { useEffect(() => () => unmounted(), []); return <textarea aria-label="active draft" defaultValue="keep working" />; }
+  mocks.accessError = new Error('Unable to preload CSS for /assets/FederationAccess-plefYZBC.css');
+  try {
+    render(<SecureAccessGate><ActiveTerminal /></SecureAccessGate>);
+    await screen.findByLabelText('active draft');
+    act(() => window.dispatchEvent(new CustomEvent('veymux:open-services')));
+    await screen.findByText('服务管理暂时无法显示');
+    expect(unmounted).not.toHaveBeenCalled();
+    expect((screen.getByLabelText('active draft') as HTMLTextAreaElement).value).toBe('keep working');
+    mocks.accessError = null;
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await screen.findByText('Service management');
+    fireEvent.click(screen.getByRole('button', { name: 'Close management' }));
+    expect(screen.queryByText('Service management')).toBeNull();
+    expect(unmounted).not.toHaveBeenCalled();
+  } finally {
+    mocks.accessError = null;
+    window.removeEventListener('error', preventExpectedError);
+  }
 });
 
 

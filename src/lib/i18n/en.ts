@@ -1595,6 +1595,7 @@ export const en: TranslationDictionary = {
   errorBoundary: {
     title: 'Something went wrong',
     unexpected: 'An unexpected error occurred',
+    assetLoadHint: 'Failed to load page assets. Your connection may be offline or the service was updated—refresh to try again.',
     retry: 'Try Again',
     copyDetails: 'Copy error details',
     copied: 'Copied',

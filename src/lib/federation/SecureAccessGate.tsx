@@ -8,8 +8,9 @@ import { currentConnectionPath, currentEntryClient } from './browserIntegration'
 import type { DeviceProfile } from '../../server/federation/deviceProfile';
 import { defaultDeviceName } from './deviceName';
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { FederationGrant, FederationInviteInput } from '../../components/FederationAccess';
-const FederationAccess = lazy(() => import('../../components/FederationAccess'));
+import { createPortal } from 'react-dom';
+import type { FederationAccessProps, FederationGrant, FederationInviteInput } from '../../components/FederationAccess';
+import { ErrorBoundary } from '../components/ui/ErrorBoundary';
 import type { PendingInvitation } from '../../server/federation/invitations';
 import { connectDevice, connectionRoutes, connectionAddresses, createEntryInvitation, authenticateKnownConnection, preferDirectConnection, connectServiceAddress, connectOpenService, currentSecureClient, getActiveClient, getIdentity, invalidateSecureTransport, savedConnection, SECURE_STATE_EVENT, type ConnectionIntent } from './browserIntegration';
 import { createInviteLink, createOnboardingInviteLink, parseInviteLink } from './inviteLink';
@@ -44,6 +45,31 @@ function pendingSession(): string | undefined {
   try { const value = JSON.parse(sessionStorage.getItem(OPEN_SESSION_KEY) ?? 'null'); return value?.serviceId === savedConnection()?.targetPeerId ? value.sessionId : undefined; } catch { return undefined; }
 }
 
+// React.lazy caches a rejected import, so each mount gets a fresh lazy component:
+// closing and reopening (or the boundary retry) can then attempt the chunk again.
+function FederationAccessPanel(props: FederationAccessProps) {
+  const [Panel] = useState(() => lazy(() => import('../../components/FederationAccess')));
+  return <Suspense fallback={null}><Panel {...props} /></Suspense>;
+}
+
+function ServiceAccessPanelFallback({ onClose, onRetry }: { onClose: () => void; onRetry: () => void }) {
+  // Portal out of ServiceWorkspaceHost's isolated stacking context, matching FederationAccess.
+  return createPortal(
+    <div className="fixed inset-0 z-modal-backdrop flex items-center justify-center bg-[var(--app-backdrop)] p-4 backdrop-blur-sm" data-sidebar-gesture-ignore
+      onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+      <div role="dialog" aria-modal="true" aria-label="服务管理" className="z-modal-panel w-full max-w-sm rounded-2xl border border-border bg-surface p-5 text-center text-foreground shadow-xl">
+        <h2 className="text-base font-medium">服务管理暂时无法显示</h2>
+        <p className="mt-2 text-xs leading-5 text-muted-foreground">可重试打开，或先关闭此窗口继续使用当前会话。</p>
+        <div className="mt-4 flex justify-center gap-2">
+          <button type="button" className="min-h-11 rounded-full bg-surface-2 px-5 text-sm font-medium text-foreground ring-1 ring-border/15 transition hover:bg-surface-elevated" onClick={onClose}>关闭</button>
+          <button type="button" className="min-h-11 rounded-full bg-primary px-5 text-sm font-medium text-primary-foreground shadow-sm transition hover:bg-primary/90" onClick={onRetry}>重试</button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 export function SecureAccessGate({ children }: { children: ReactNode }) {
   const { t } = useI18n();
   const nativeConnectionRef = useRef<ReturnType<NonNullable<NonNullable<Window['veymuxDesktop']>['getServiceConnection']>>>();
@@ -57,6 +83,7 @@ export function SecureAccessGate({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [authorizedClient, setAuthorizedClient] = useState<SecureClient>();
   const [open, setOpen] = useState(!!initialInvitation);
+  const [accessPanelKey, setAccessPanelKey] = useState(0);
   const invitationPending = useRef(!!initialInvitation), connectInFlight = useRef(0);
   invitationPending.current = !!incomingInvitation && open;
   const [checking, setChecking] = useState(!initialInvitation);
@@ -576,6 +603,14 @@ export function SecureAccessGate({ children }: { children: ReactNode }) {
       throw failure;
     }
   };
+  const closeAccessPanel = () => {
+    if (incomingInvitation) {
+      void window.veymuxDesktop?.dismissServiceInvitation?.().catch(() => {});
+      if (nativeConnectionRef.current) nativeConnectionRef.current = nativeConnectionRef.current.then(value => value ? { ...value, invitation: undefined } : value);
+      setIncomingInvitation(undefined);
+    }
+    setOpen(false); setShareRequest(undefined);
+  };
   return <>
     <div className="h-full min-h-0" style={accessFailure ? { visibility: 'hidden' } : undefined}
       ref={element => element?.toggleAttribute('inert', !!accessFailure)} aria-hidden={accessFailure ? true : undefined}>
@@ -600,17 +635,10 @@ export function SecureAccessGate({ children }: { children: ReactNode }) {
     </div> : <><div className="fixed left-0 right-0 top-[var(--safe-top-inset)] z-chrome sm:right-auto sm:w-72"><ServiceSwitcher /></div><LoginScreen serviceOrigin={displayOrigin} onManageServices={() => setOpen(true)} focusEnabled={!open} onLoginSuccess={() => { void readPermissions().catch(() => setError(true)); }} /></>}
     </div>
     {accessFailure && <AccessRecoveryScreen key={JSON.stringify([accessFailure.code, accessFailure.context])} failure={accessFailure} target={savedConnection()} settingsOpen={open} onRecovered={() => recoverAccess(accessFailure.context.targetServiceId)} onSettings={() => setOpen(true)} />}
-    {open && <Suspense fallback={null}><FederationAccess initialShareSessionId={shareRequest?.inviteSessionId} initialShareSessionIds={shareRequest?.inviteSessionIds} initialViewLayout={shareRequest?.viewLayout} initialViewMode={shareRequest?.viewMode} onConnect={connect} onClose={() => {
-      if (incomingInvitation) {
-        void window.veymuxDesktop?.dismissServiceInvitation?.().catch(() => {});
-        if (nativeConnectionRef.current) nativeConnectionRef.current = nativeConnectionRef.current.then(value => value ? { ...value, invitation: undefined } : value);
-        setIncomingInvitation(undefined);
-      }
-      setOpen(false); setShareRequest(undefined);
-    }} onAddService={addService} onOpenService={openService} onConnectWithPassword={connectWithPassword} paired={ready || !!savedConnection()} initialInvite={incomingInvitation} initialServicePage={accessFailure && savedConnection() ? { kind: accessFailure.code === 'RELAY_AUTHORIZATION_REQUIRED' ? 'routes' : 'edit', service: { ...savedConnection()!, id: savedConnection()!.targetPeerId, label: displayName } } : undefined} currentServiceName={displayName} currentServiceId={currentSecureClient()?.targetPeerId || savedConnection()?.targetPeerId} currentServiceOrigin={displayOrigin} currentIdentity={deviceIdentity} grants={grants} sessions={sessions} loading={loadingAccess} loadError={accessError} onRetry={() => void refresh()}
+    {open && <ErrorBoundary key={accessPanelKey} fallback={<ServiceAccessPanelFallback onClose={closeAccessPanel} onRetry={() => setAccessPanelKey(value => value + 1)} />}><FederationAccessPanel initialShareSessionId={shareRequest?.inviteSessionId} initialShareSessionIds={shareRequest?.inviteSessionIds} initialViewLayout={shareRequest?.viewLayout} initialViewMode={shareRequest?.viewMode} onConnect={connect} onClose={closeAccessPanel} onAddService={addService} onOpenService={openService} onConnectWithPassword={connectWithPassword} paired={ready || !!savedConnection()} initialInvite={incomingInvitation} initialServicePage={accessFailure && savedConnection() ? { kind: accessFailure.code === 'RELAY_AUTHORIZATION_REQUIRED' ? 'routes' : 'edit', service: { ...savedConnection()!, id: savedConnection()!.targetPeerId, label: displayName } } : undefined} currentServiceName={displayName} currentServiceId={currentSecureClient()?.targetPeerId || savedConnection()?.targetPeerId} currentServiceOrigin={displayOrigin} currentIdentity={deviceIdentity} grants={grants} sessions={sessions} loading={loadingAccess} loadError={accessError} onRetry={() => void refresh()}
       onRename={async (subjectId, name) => { await (await getActiveClient()).request({ type: 'device-name', subjectId, name }); await refresh(); }}
       hasBackup={!!savedConnection() && connectionRoutes(savedConnection()!).length > 0} inviteAddresses={inviteAddresses} onCreateInvite={canManage ? invite : undefined}
       invitations={canManage ? invitations : []} onRevokeInvitation={canManage ? async invitationId => { try { const result = await (await getActiveClient()).request({ type: 'invite-revoke', invitationId }); if (result.revoked !== true) throw new Error('INVITATION_NOT_PENDING'); } finally { await refresh(); } } : undefined}
-      onRevoke={canManage ? async grantId => { await (await getActiveClient()).request(grantId.startsWith('route:') ? { type: 'route-revoke', grantId: grantId.slice(6) } : { type: 'revoke', grantId }); await refresh(); } : undefined} /></Suspense>}
+      onRevoke={canManage ? async grantId => { await (await getActiveClient()).request(grantId.startsWith('route:') ? { type: 'route-revoke', grantId: grantId.slice(6) } : { type: 'revoke', grantId }); await refresh(); } : undefined} /></ErrorBoundary>}
   </>;
 }

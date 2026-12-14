@@ -18,10 +18,20 @@ export function flushApplicationDrafts(view: Window = window): void {
   }
 }
 
+/** Same-origin top window, or the current frame when embedded cross-origin. */
+function applicationWindow(): Window {
+  try {
+    return window.top && window.top.location.origin === location.origin ? window.top : window;
+  } catch {
+    // Reading location on a cross-origin parent throws.
+    return window;
+  }
+}
+
 /** A service restart does not activate a waiting PWA worker. Fetch the new
  * manifest, await installation, activate it, then reload the whole application. */
 export async function reloadApplicationAfterServiceUpdate(): Promise<void> {
-  const view = window.top && window.top.location.origin === location.origin ? window.top : window;
+  const view = applicationWindow();
   flushApplicationDrafts(view);
   const workers = view.navigator.serviceWorker;
   const registration = await workers?.getRegistration('/');
@@ -63,6 +73,85 @@ export function usePwaUpdateAvailable(): boolean {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   }, () => updateAvailable, () => false);
+}
+
+/** Reload after a fatal UI or asset-preload failure, activating any waiting
+ * service worker first so a stale PWA shell does not reload the same error. */
+export async function reloadForErrorRecovery(
+  options: { timeoutMs?: number; reload?: () => void } = {},
+): Promise<void> {
+  const view = applicationWindow();
+  const reload = options.reload ?? (() => view.location.reload());
+  const timeoutMs = options.timeoutMs ?? 1500;
+  try { flushApplicationDrafts(view); } catch { /* Never let draft hooks block crash recovery. */ }
+  let reloaded = false;
+  const finish = () => {
+    if (reloaded) return;
+    reloaded = true;
+    // Drafts may change while a waiting worker activates; flush again before reload.
+    try { flushApplicationDrafts(view); } catch { /* Never let draft hooks block crash recovery. */ }
+    try { reload(); } catch { /* Embedded hosts can block navigation; nothing else to recover. */ }
+  };
+  let workers: ServiceWorkerContainer | undefined;
+  try { workers = view.navigator?.serviceWorker; } catch { /* Service workers are unavailable in this context. */ }
+  if (!workers) {
+    finish();
+    return;
+  }
+  const deadline = Date.now() + timeoutMs;
+  const remaining = () => Math.max(0, deadline - Date.now());
+  const timedOut = () => new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), remaining()));
+  try {
+    const registration = waitingRegistration ?? await Promise.race([workers.getRegistration('/'), timedOut()]);
+    if (!registration) {
+      finish();
+      return;
+    }
+    let waiting = registration.waiting;
+    if (!waiting && view.navigator.onLine !== false && remaining() > 0) {
+      await Promise.race([
+        registration.update().catch(() => undefined),
+        timedOut(),
+      ]);
+      waiting = registration.waiting;
+      const installing = registration.installing;
+      if (!waiting && installing && installing.state !== 'installed' && installing.state !== 'activated' && remaining() > 0) {
+        await new Promise<void>((resolve) => {
+          const cleanup = () => {
+            clearTimeout(timer);
+            installing.removeEventListener('statechange', onState);
+            resolve();
+          };
+          const onState = () => {
+            if (installing.state === 'installed' || installing.state === 'activated' || installing.state === 'redundant') {
+              cleanup();
+            }
+          };
+          const timer = setTimeout(cleanup, remaining());
+          installing.addEventListener('statechange', onState);
+          onState();
+        });
+        waiting = registration.waiting;
+      }
+    }
+    if (waiting) {
+      await new Promise<void>((resolve) => {
+        const cleanup = () => {
+          clearTimeout(timer);
+          workers.removeEventListener('controllerchange', onControl);
+          resolve();
+        };
+        const onControl = () => cleanup();
+        const timer = setTimeout(cleanup, Math.max(500, remaining()));
+        workers.addEventListener('controllerchange', onControl);
+        try { waiting!.postMessage({ type: 'SKIP_WAITING' }); }
+        catch { cleanup(); }
+      });
+    }
+  } catch {
+    // Fall back to a direct reload when SW APIs are unavailable or fail.
+  }
+  finish();
 }
 
 export function applyPwaUpdate(): void {

@@ -16,7 +16,6 @@ import { ServiceManager, type ServiceNavigation } from './services/ServiceManage
 import { normalizeServiceAddress, saveServiceConnection, type ServiceConnection } from '../lib/services/serviceDirectory';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { toDataURL } from 'qrcode';
 import { parseInviteLink } from '../lib/federation/inviteLink';
 import { DesktopInvitationButton } from './DesktopInvitationButton';
 import { desktopConnectionIntent } from '../lib/services/desktopServiceConnection';
@@ -232,7 +231,10 @@ export function FederationAccess({ onConnect, onClose, onConnectWithPassword, on
   useEffect(() => {
     let canceled = false; setQr('');
     if (invitation && showQr) {
-      try { void toDataURL(invitation.url, { width: 220, margin: 3, errorCorrectionLevel: 'M', color: qrColors() }).then(data => { if (!canceled) setQr(data); }).catch(() => {}); } catch { /* Copying the invitation remains available. */ }
+      void import('qrcode')
+        .then(({ toDataURL }) => toDataURL(invitation.url, { width: 220, margin: 3, errorCorrectionLevel: 'M', color: qrColors() }))
+        .then(data => { if (!canceled) setQr(data); })
+        .catch(() => { /* Copying the invitation remains available. */ });
     }
     return () => { canceled = true; };
   }, [invitation, showQr]);
