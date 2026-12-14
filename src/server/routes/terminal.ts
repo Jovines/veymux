@@ -4344,6 +4344,18 @@ function detectSessionAgent(session: TerminalSession): AgentInfo | null {
   return null;
 }
 
+/** Launch argv for resume must come from argv that itself identifies the
+ *  detected agent — never from a helper child that briefly won foreground
+ *  detection (e.g. an MCP server's `npm exec …`). */
+function agentLaunchArgv(session: TerminalSession, agent: AgentInfo): string[] | null {
+  const rawArgs = session.activeProgram?.rawArgs;
+  if (!rawArgs) return null;
+  const detected = detectAgentFromCommand(rawArgs, agentCustomCommands());
+  if (!detected || detected.slug !== agent.slug) return null;
+  const argv = splitCommandToArgv(rawArgs);
+  return argv.length > 0 ? argv : null;
+}
+
 const autoTitlePending = new Set<string>();
 const autoTitleLastCheckAt = new WeakMap<TerminalSession, number>();
 const AUTO_TITLE_CHECK_THROTTLE_MS = 500;
@@ -4767,9 +4779,9 @@ function syncAgentIdentity(sessionId: string, session: TerminalSession): void {
   }
 
   // Stamp the launch argv the identity poll captured — resume gets the flags.
-  if (detected && session.activeProgram?.rawArgs) {
-    const argv = splitCommandToArgv(session.activeProgram.rawArgs);
-    if (argv.length > 0) {
+  if (detected) {
+    const argv = agentLaunchArgv(session, detected);
+    if (argv) {
       const sess = session.agentSession;
       const inferredSessionId = inferResumeSessionId(detected, argv);
       const record = globalSessionState.sessions.find((s) => s.backendSessionId === sessionId);
@@ -4916,8 +4928,8 @@ function applyAgentSignals(
   // Seed the launch argv the identity poll captured, so resume gets the
   // flags no matter which side observed the pane first.
   if (session.agentSession && session.agentSession.launchArgv === null && session.activeProgram?.rawArgs) {
-    const argv = splitCommandToArgv(session.activeProgram.rawArgs);
-    if (argv.length > 0) {
+    const argv = session.agent ? agentLaunchArgv(session, session.agent) : null;
+    if (argv) {
       session.agentSession.launchArgv = argv;
       persistAgentResumeBinding(sessionId, session);
     }
@@ -5288,6 +5300,7 @@ async function resolveTmuxPaneProgram(pane: TmuxPane, requireArgs = false, refre
       rows,
       shellNames: shellNamesBackend,
       genericProgramNames,
+      wrapperScriptNames,
       extractProgramLabel,
     });
 
@@ -5341,8 +5354,8 @@ async function observeProgramNativeIdentity(agent: AgentInfo | null, program: {
  *      "vim /path/to/file.txt" → "vim"
  *      "/usr/bin/git status" → "git"
  */
-function extractProgramLabel(args: string): string | null {
-  return extractProgramLabelFromArgs(args, { genericProgramNames, wrapperScriptNames });
+function extractProgramLabel(args: string, comm?: string): string | null {
+  return extractProgramLabelFromArgs(args, { genericProgramNames, wrapperScriptNames, comm });
 }
 
 function getActiveProgramFromTmuxLayout(layout: TmuxLayout): { command: string | null; source: 'tmux-pane' | 'tmux-tty'; updatedAt: number; rawArgs: string | null } | null {
