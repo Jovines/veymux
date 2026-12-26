@@ -19,7 +19,7 @@ async function fixture(existingFile?: string) {
   const app = express(); app.use(express.json());
   // Test-only authentication boundary; never mounted by the product.
   app.use((req, _res, next) => { markEncryptedRequest(req, String(req.headers['test-subject'] || 'alice'), req.headers['test-access'] !== 'scoped', undefined, req.headers['test-chat-only'] === '1'); next(); });
-  app.use(sessionChatRoutes({ store, deliver, recover, resolve: id => id === 'agent' ? { sessionId: id, agent: { slug: 'test' } } : id === 'shell' ? { sessionId: id } : undefined }));
+  app.use(sessionChatRoutes({ store, deliver, recover, resolve: id => id === 'agent' ? { sessionId: id, displayName: '主会话', agent: { slug: 'test', displayName: 'TestAgent' } } : id === 'peer' ? { sessionId: id, displayName: '协作伙伴', agent: { slug: 'codex', displayName: 'Codex' } } : id === 'peer-two' ? { sessionId: id, displayName: '协作伙伴二', agent: { slug: 'claude', displayName: 'Claude' } } : id === 'shell' ? { sessionId: id } : undefined }));
   app.use(collaborationGroupRoutes({ store, sessions: () => [{ sessionId: 'agent' }, { sessionId: 'peer' }] }));
   app.use('/collab', collaborationRoutes({ store, resolveSession: () => 'agent', deliver }));
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening'); clean.push(() => { server.closeAllConnections(); server.close(); });
@@ -472,4 +472,109 @@ it('preserves explicit reply targets and short question context even outside the
   expect(page.messages[0]).toMatchObject({ replyTo: second.id, replyContext: { id: second.id, text: '采用方案 A' } });
   expect(page.messages[1]).toMatchObject({ replyTo: first.id, replyContext: { id: first.id, text: '未读提示会导致界面抖动' } });
   expect((await f.read()).messages.filter((m: { role: string }) => m.role === 'user').every((m: { replyContext?: unknown }) => m.replyContext === undefined)).toBe(true);
+});
+
+it('interleaves Agent-to-Agent collaboration messages for full-service viewers only, without affecting unread attention or replyPending', async () => {
+  const f = await fixture();
+  const group = f.store.save({ name: '联合调研', sessionIds: ['agent', 'peer'] });
+  const asked = await f.post('请和伙伴确认一下资料', 'request-peer-collab-001').then(r => r.json());
+  const [outgoing] = f.store.send({ groupId: group.id, fromSessionId: 'agent', toSessionIds: ['peer'], kind: 'ask', content: '帮忙查一下最新进度' });
+  const [incoming] = f.store.send({ groupId: group.id, fromSessionId: 'peer', toSessionIds: ['agent'], kind: 'reply', replyTo: outgoing.id, content: '已查到两份参考资料' });
+  const [directMsg] = f.store.sendDirect({ fromSessionId: 'terminal-peer-direct-01', toSessionIds: ['terminal-agent-direct-01'], kind: 'message', content: '无关会话直连' });
+  expect(directMsg.direct).toBe(true);
+  const answered = f.store.storeIntegrationReply(asked.id, 'agent', '已和伙伴核对完毕', { idempotencyKey: 'peer-collab-final', responseKind: 'result' });
+
+  // Without peerCollab=1, legacy callers still see only user/assistant messages.
+  const legacy = await f.read();
+  expect(legacy.messages.map((m: { id: string }) => m.id)).toEqual([asked.id, answered.id]);
+
+  // Full-service viewer with peerCollab=1 sees chronologically interleaved peer messages with projected display names.
+  const owner = await fetch(`${f.base}/agent/chat?limit=10&replyContext=1&peerCollab=1`).then(r => r.json());
+  expect(owner.messages.map((m: { id: string; role: string }) => [m.id, m.role])).toEqual([
+    [asked.id, 'user'],
+    [outgoing.id, 'peer'],
+    [incoming.id, 'peer'],
+    [answered.id, 'assistant'],
+  ]);
+  expect(owner.messages[1].peer).toMatchObject({
+    direction: 'outgoing',
+    sessionId: 'peer',
+    name: '协作伙伴',
+    agentSlug: 'codex',
+    groupName: '联合调研',
+    direct: false,
+    available: true,
+  });
+  expect(owner.messages[2].peer).toMatchObject({
+    direction: 'incoming',
+    sessionId: 'peer',
+    name: '协作伙伴',
+    available: true,
+  });
+  expect(owner.messages[2].replyContext).toMatchObject({ id: outgoing.id, text: '帮忙查一下最新进度' });
+  expect(owner.replyPending).toBe(false);
+  expect(owner.chatIndex.messageIds).toEqual([answered.id]);
+
+  // Scoped/shared viewers MUST NEVER receive peer collaboration messages even if they pass peerCollab=1.
+  const shared = await fetch(`${f.base}/agent/chat?limit=10&replyContext=1&peerCollab=1`, {
+    headers: { 'test-subject': 'guest', 'test-access': 'scoped' },
+  }).then(r => r.json());
+  expect(shared.messages.map((m: { id: string }) => m.id)).toEqual([asked.id, answered.id]);
+  expect(JSON.stringify(shared)).not.toContain('帮忙查一下最新进度');
+  expect(JSON.stringify(shared)).not.toContain('已查到两份参考资料');
+
+  // Cursor pagination works across peer message boundaries and a later peer message does not flip replyPending.
+  const [followUpPeer] = f.store.send({ groupId: group.id, fromSessionId: 'peer', toSessionIds: ['agent'], kind: 'message', content: '补充一条后续说明' });
+  const afterAnswered = await fetch(`${f.base}/agent/chat?limit=10&peerCollab=1&after=${answered.id}`).then(r => r.json());
+  expect(afterAnswered.messages.map((m: { id: string }) => m.id)).toEqual([followUpPeer.id]);
+  expect(afterAnswered.replyPending).toBe(false);
+  const beforeIncoming = await fetch(`${f.base}/agent/chat?limit=10&peerCollab=1&before=${incoming.id}`).then(r => r.json());
+  expect(beforeIncoming.messages.map((m: { id: string }) => m.id)).toEqual([asked.id, outgoing.id]);
+});
+
+it('merges multi-recipient group broadcasts and adjacent identical outgoing group sends into one peer card', async () => {
+  const f = await fixture();
+  const group = f.store.save({ name: '联合小组', sessionIds: ['agent', 'peer', 'peer-two'] });
+  const fanOut = f.store.send({ groupId: group.id, fromSessionId: 'agent', toSessionIds: ['peer', 'peer-two'], kind: 'message', content: '同步一版最新群发方案' });
+  expect(fanOut).toHaveLength(2);
+  f.store.markDelivered([fanOut[0].id]);
+  f.store.fail(fanOut[1].id, 'delivery failed');
+
+  // Back-to-back separate sends of identical content to two group members within seconds also merge.
+  const [seqOne] = f.store.send({ groupId: group.id, fromSessionId: 'agent', toSessionIds: ['peer'], kind: 'message', content: '补充一条逐个群发通知' });
+  const [seqTwo] = f.store.send({ groupId: group.id, fromSessionId: 'agent', toSessionIds: ['peer-two'], kind: 'message', content: '补充一条逐个群发通知' });
+  f.store.markDelivered([seqOne.id, seqTwo.id]);
+
+  const owner = await fetch(`${f.base}/agent/chat?limit=10&replyContext=1&peerCollab=1`).then(r => r.json());
+  expect(owner.messages).toHaveLength(2);
+  expect(owner.messages[0]).toMatchObject({
+    id: fanOut[0].id,
+    role: 'peer',
+    status: 'partial_failed',
+    peer: {
+      direction: 'outgoing',
+      groupName: '联合小组',
+      targets: [
+        { sessionId: 'peer', name: '协作伙伴', status: 'delivered' },
+        { sessionId: 'peer-two', name: '协作伙伴二', status: 'failed' },
+      ],
+    },
+  });
+  expect(owner.messages[1]).toMatchObject({
+    id: seqOne.id,
+    role: 'peer',
+    status: 'delivered',
+    peer: {
+      direction: 'outgoing',
+      groupName: '联合小组',
+      targets: [
+        { sessionId: 'peer', name: '协作伙伴', status: 'delivered' },
+        { sessionId: 'peer-two', name: '协作伙伴二', status: 'delivered' },
+      ],
+    },
+  });
+
+  // Cursors referencing a merged secondary sibling id resolve cleanly to the primary card.
+  const afterSecondary = await fetch(`${f.base}/agent/chat?limit=10&peerCollab=1&after=${fanOut[1].id}`).then(r => r.json());
+  expect(afterSecondary.messages.map((m: { id: string }) => m.id)).toEqual([seqOne.id]);
 });

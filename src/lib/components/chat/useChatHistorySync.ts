@@ -33,8 +33,11 @@ export function useChatHistorySync(sessionId: string, visible: boolean,
       const before = previous.sessions.get(sessionId)?.chatAttention?.index;
       if (!index || index === before) return;
       // Acknowledging exposure changes viewed IDs, not message contents.
+      const streams = index.streamingIds ?? [], prevStreams = before?.streamingIds ?? [];
       if (index.conversationId !== before?.conversationId || index.messageIds.length !== before.messageIds.length
-        || index.messageIds.some((id, at) => id !== before.messageIds[at])) wake();
+        || index.messageIds.some((id, at) => id !== before.messageIds[at])
+        || streams.length !== prevStreams.length
+        || streams.some((id, at) => id !== prevStreams[at])) wake();
     });
     const resume = () => { void poll(); };
     void poll();

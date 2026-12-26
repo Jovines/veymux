@@ -6528,6 +6528,8 @@ export function RightSidebar(
   const {
     whitespace: diffWhitespacePref,
     context: diffContextPref,
+    setWhitespace: setDiffWhitespacePref,
+    setContext: setDiffContextPref,
   } = useDiffDisplayPrefs();
   const diffOptions = useMemo<GitDiffOptions>(() => ({
     algorithm: 'histogram',
@@ -7847,6 +7849,60 @@ export function RightSidebar(
       )}
       {changesActionRepo && <div role="separator" className="mx-2 my-1 h-px bg-border/30" />}
       {changeAuditButton(closeMenu)}
+      <div role="separator" className="mx-2 my-1 h-px bg-border/30" />
+      <div role="group" aria-label={t('diffViewer.whitespace')} className="px-2 py-1.5">
+        <div className="mb-1 text-[10px] font-medium uppercase tracking-[0.1em] text-muted-foreground">
+          {t('diffViewer.whitespace')}
+        </div>
+        <div className="grid grid-cols-2 gap-1">
+          {([
+            ['default', t('diffViewer.whitespaceDefault')],
+            ['trim', t('diffViewer.whitespaceTrim')],
+            ['ignore', t('diffViewer.whitespaceIgnore')],
+            ['ignore-blank-lines', t('diffViewer.whitespaceIgnoreBlankLines')],
+          ] as const).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              role="menuitemradio"
+              aria-checked={diffWhitespacePref === value}
+              tabIndex={-1}
+              onClick={() => setDiffWhitespacePref(value)}
+              className={`inline-flex min-h-7 items-center justify-center rounded-md px-2 py-1 text-center text-[11px] font-medium leading-tight transition ${
+                diffWhitespacePref === value
+                  ? 'bg-primary/15 text-primary'
+                  : 'bg-surface-2/60 text-muted-foreground hover:bg-surface-2 hover:text-foreground'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div role="group" aria-label={t('diffViewer.context')} className="px-2 py-1.5">
+        <div className="mb-1 text-[10px] font-medium uppercase tracking-[0.1em] text-muted-foreground">
+          {t('diffViewer.context')}
+        </div>
+        <div className="grid grid-cols-4 gap-1">
+          {([3, 10, 25, 'all'] as const).map((value) => (
+            <button
+              key={String(value)}
+              type="button"
+              role="menuitemradio"
+              aria-checked={diffContextPref === value}
+              tabIndex={-1}
+              onClick={() => setDiffContextPref(value)}
+              className={`inline-flex h-7 items-center justify-center rounded-md px-1.5 text-[11px] font-medium transition ${
+                diffContextPref === value
+                  ? 'bg-primary/15 text-primary'
+                  : 'bg-surface-2/60 text-muted-foreground hover:bg-surface-2 hover:text-foreground'
+              }`}
+            >
+              {value === 'all' ? t('diffViewer.contextAll') : String(value)}
+            </button>
+          ))}
+        </div>
+      </div>
       {nestedGitScanToggle && <div role="separator" className="mx-2 my-1 h-px bg-border/30" />}
       {nestedGitScanToggle}
     </>
@@ -7926,6 +7982,12 @@ export function RightSidebar(
           <button
             type="button"
             onClick={() => {
+              if (isMobile && (mobileFilePreviewOpen || mobileFileSlideIndex === 1) && effectiveRightTab === 'files') {
+                closeFilePreview();
+                setRightSearchOpen(true);
+                window.requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[data-right-search]')?.focus());
+                return;
+              }
               const nextOpen = !searchOpen;
               setRightSearchOpen(nextOpen);
               if (!nextOpen) setFileQuery('');
@@ -8093,7 +8155,7 @@ export function RightSidebar(
             className="h-8 w-8 active:scale-95" />
         </div>
 
-        {searchOpen && (
+        {searchOpen && !(isMobile && (mobileFilePreviewOpen || mobileFileSlideIndex === 1) && effectiveRightTab === 'files') && (
           <div className="mt-2 space-y-1.5 pb-0.5">
             <div className="flex items-center gap-2 rounded-xl bg-surface-2 px-3 py-1.5 text-muted-foreground transition focus-within:bg-surface-elevated">
               <RiSearch size={12} className="shrink-0" />
@@ -8102,32 +8164,61 @@ export function RightSidebar(
                 type="search"
                 value={fileQuery}
                 onChange={(event) => setFileQuery(event.target.value)}
-                placeholder={searchMode === 'content' ? t('rightSidebar.searchPlaceholderContent') : t('rightSidebar.filterChanges')}
-                className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground"
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (fileQuery) setFileQuery('');
+                    else setRightSearchOpen(false);
+                    return;
+                  }
+                  if (effectiveRightTab !== 'files') return;
+                  if (event.key === 'ArrowDown') {
+                    const first = fileTreeScrollRef.current?.querySelector<HTMLElement>('[data-file-tree-path]');
+                    if (first) {
+                      event.preventDefault();
+                      first.focus();
+                    }
+                    return;
+                  }
+                  if (event.key === 'Enter' && fileQuery.trim()) {
+                    const first = fileTreeScrollRef.current?.querySelector<HTMLElement>('[data-file-tree-type="file"]')
+                      ?? fileTreeScrollRef.current?.querySelector<HTMLElement>('[data-file-tree-path]');
+                    if (first) {
+                      event.preventDefault();
+                      first.click();
+                    }
+                  }
+                }}
+                placeholder={effectiveRightTab === 'files' && searchMode === 'content' ? t('rightSidebar.searchPlaceholderContent') : t('rightSidebar.filterChanges')}
+                className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
                 autoCapitalize="off"
                 autoCorrect="off"
                 autoComplete="off"
                 enterKeyHint="search"
                 spellCheck={false}
               />
-              <div className={`flex shrink-0 items-center gap-0.5 rounded-full bg-surface/70 p-0.5 font-medium ${isMobile ? 'text-[11px]' : 'text-[10px]'}`}>
-                  <button
-                    type="button"
-                    onClick={() => updateSearchMode('name')}
-                    aria-pressed={searchMode === 'name'}
-                    className={`rounded-full px-2 transition active:scale-95 ${isMobile ? 'py-1' : 'py-0.5'} ${searchMode === 'name' ? 'bg-primary/15 text-primary' : 'text-muted-foreground/80 hover:text-foreground'}`}
-                  >
-                    {t('rightSidebar.searchModeName')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updateSearchMode('content')}
-                    aria-pressed={searchMode === 'content'}
-                    className={`rounded-full px-2 transition active:scale-95 ${isMobile ? 'py-1' : 'py-0.5'} ${searchMode === 'content' ? 'bg-primary/15 text-primary' : 'text-muted-foreground/80 hover:text-foreground'}`}
-                  >
-                    {t('rightSidebar.searchModeContent')}
-                  </button>
-              </div>
+              {effectiveRightTab === 'files' && (
+                <div className={`flex shrink-0 items-center gap-0.5 rounded-full bg-surface/70 p-0.5 font-medium ${isMobile ? 'text-[11px]' : 'text-[10px]'}`}>
+                    <button
+                      type="button"
+                      onClick={() => updateSearchMode('name')}
+                      aria-pressed={searchMode === 'name'}
+                      className={`rounded-full px-2 transition active:scale-95 ${isMobile ? 'py-1' : 'py-0.5'} ${searchMode === 'name' ? 'bg-primary/15 text-primary' : 'text-muted-foreground/80 hover:text-foreground'}`}
+                    >
+                      {t('rightSidebar.searchModeName')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateSearchMode('content')}
+                      aria-pressed={searchMode === 'content'}
+                      className={`rounded-full px-2 transition active:scale-95 ${isMobile ? 'py-1' : 'py-0.5'} ${searchMode === 'content' ? 'bg-primary/15 text-primary' : 'text-muted-foreground/80 hover:text-foreground'}`}
+                    >
+                      {t('rightSidebar.searchModeContent')}
+                    </button>
+                </div>
+              )}
               {fileQuery && (
                 <button
                   type="button"
@@ -8139,73 +8230,77 @@ export function RightSidebar(
                 </button>
               )}
             </div>
-            <div className="flex items-center gap-1.5">
-              <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg bg-surface-2 px-2.5 py-1.5 text-muted-foreground transition focus-within:bg-surface-elevated">
-                <RiFolderSearch size={12} className="shrink-0 text-primary" />
-                <span className="shrink-0 text-[10px] font-medium">{t('rightSidebar.searchScope')}</span>
-                <input
-                  data-search-scope
-                  value={searchScopeInput}
-                  onChange={(event) => setSearchScopeInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') document.querySelector<HTMLInputElement>('[data-right-search]')?.focus();
-                  }}
-                  className="min-w-0 flex-1 bg-transparent font-mono text-[11px] text-foreground placeholder:text-muted-foreground"
-                  placeholder={t('rightSidebar.searchScopePlaceholder')}
-                  aria-label={t('rightSidebar.searchScope')}
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                />
-                {searchScopeInput !== '.' && (
-                  <button type="button" onClick={() => setSearchScopeInput('.')} className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-surface hover:text-foreground" aria-label={t('rightSidebar.resetSearchScope')}>
-                    <RiCloseLine size={11} />
-                  </button>
-                )}
-              </label>
-              <button
-                type="button"
-                onClick={() => setSearchOptionsOpen((open) => !open)}
-                aria-expanded={searchOptionsOpen}
-                className={`relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition active:scale-95 ${searchOptionsOpen || searchExcludePatterns.length > 0 || searchCaseSensitive || searchWholeWord || searchRegex ? 'bg-primary/15 text-primary' : 'bg-surface-2 text-muted-foreground hover:bg-surface-elevated hover:text-foreground'}`}
-                title={t('rightSidebar.searchOptions')}
-                aria-label={t('rightSidebar.searchOptions')}
-              >
-                <RiSliders size={13} />
-                {searchExcludePatterns.length > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-primary px-1 text-[8px] font-bold leading-4 text-primary-foreground">{searchExcludePatterns.length}</span>}
-              </button>
-            </div>
-            {searchOptionsOpen && (
-              <div className="animate-fade-in rounded-xl bg-surface-2 p-2">
-                <label className="flex items-center gap-2 rounded-lg bg-surface px-2.5 py-1.5 text-muted-foreground focus-within:bg-surface-elevated">
-                  <span className="shrink-0 text-[10px] font-medium">{t('rightSidebar.searchExclude')}</span>
-                  <input
-                    data-search-exclude
-                    value={searchExcludeInput}
-                    onChange={(event) => setSearchExcludeInput(event.target.value)}
-                    className="min-w-0 flex-1 bg-transparent font-mono text-[11px] text-foreground placeholder:text-muted-foreground"
-                    placeholder={t('rightSidebar.searchExcludePlaceholder')}
-                    aria-label={t('rightSidebar.searchExclude')}
-                    autoCapitalize="off"
-                    autoCorrect="off"
-                    spellCheck={false}
-                  />
-                  {searchExcludeInput && <button type="button" onClick={() => setSearchExcludeInput('')} className="rounded p-0.5 hover:bg-surface-2 hover:text-foreground" aria-label={t('rightSidebar.clearSearchExclude')}><RiCloseLine size={11} /></button>}
-                </label>
-                {searchMode === 'content' && (
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1" role="group" aria-label={t('rightSidebar.contentSearchOptions')}>
-                    {([
-                      [searchCaseSensitive, () => setSearchCaseSensitive((value) => !value), RiCaseSensitive, t('rightSidebar.matchCase')],
-                      [searchWholeWord, () => setSearchWholeWord((value) => !value), RiWholeWord, t('rightSidebar.matchWholeWord')],
-                      [searchRegex, () => setSearchRegex((value) => !value), RiRegex, t('rightSidebar.useRegex')],
-                    ] as const).map(([active, toggle, Icon, label]) => (
-                      <button key={label} type="button" onClick={toggle} aria-pressed={active} className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] transition ${active ? 'bg-primary/15 text-primary' : 'bg-surface text-muted-foreground hover:bg-surface-elevated hover:text-foreground'}`}>
-                        <Icon size={12} />{label}
+            {effectiveRightTab === 'files' && (
+              <>
+                <div className="flex items-center gap-1.5">
+                  <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg bg-surface-2 px-2.5 py-1.5 text-muted-foreground transition focus-within:bg-surface-elevated">
+                    <RiFolderSearch size={12} className="shrink-0 text-primary" />
+                    <span className="shrink-0 text-[10px] font-medium">{t('rightSidebar.searchScope')}</span>
+                    <input
+                      data-search-scope
+                      value={searchScopeInput}
+                      onChange={(event) => setSearchScopeInput(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') document.querySelector<HTMLInputElement>('[data-right-search]')?.focus();
+                      }}
+                      className="min-w-0 flex-1 bg-transparent font-mono text-[11px] text-foreground placeholder:text-muted-foreground"
+                      placeholder={t('rightSidebar.searchScopePlaceholder')}
+                      aria-label={t('rightSidebar.searchScope')}
+                      autoCapitalize="off"
+                      autoCorrect="off"
+                      spellCheck={false}
+                    />
+                    {searchScopeInput !== '.' && (
+                      <button type="button" onClick={() => setSearchScopeInput('.')} className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-surface hover:text-foreground" aria-label={t('rightSidebar.resetSearchScope')}>
+                        <RiCloseLine size={11} />
                       </button>
-                    ))}
+                    )}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setSearchOptionsOpen((open) => !open)}
+                    aria-expanded={searchOptionsOpen}
+                    className={`relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition active:scale-95 ${searchOptionsOpen || searchExcludePatterns.length > 0 || searchCaseSensitive || searchWholeWord || searchRegex ? 'bg-primary/15 text-primary' : 'bg-surface-2 text-muted-foreground hover:bg-surface-elevated hover:text-foreground'}`}
+                    title={t('rightSidebar.searchOptions')}
+                    aria-label={t('rightSidebar.searchOptions')}
+                  >
+                    <RiSliders size={13} />
+                    {searchExcludePatterns.length > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-primary px-1 text-[8px] font-bold leading-4 text-primary-foreground">{searchExcludePatterns.length}</span>}
+                  </button>
+                </div>
+                {searchOptionsOpen && (
+                  <div className="animate-fade-in rounded-xl bg-surface-2 p-2">
+                    <label className="flex items-center gap-2 rounded-lg bg-surface px-2.5 py-1.5 text-muted-foreground focus-within:bg-surface-elevated">
+                      <span className="shrink-0 text-[10px] font-medium">{t('rightSidebar.searchExclude')}</span>
+                      <input
+                        data-search-exclude
+                        value={searchExcludeInput}
+                        onChange={(event) => setSearchExcludeInput(event.target.value)}
+                        className="min-w-0 flex-1 bg-transparent font-mono text-[11px] text-foreground placeholder:text-muted-foreground"
+                        placeholder={t('rightSidebar.searchExcludePlaceholder')}
+                        aria-label={t('rightSidebar.searchExclude')}
+                        autoCapitalize="off"
+                        autoCorrect="off"
+                        spellCheck={false}
+                      />
+                      {searchExcludeInput && <button type="button" onClick={() => setSearchExcludeInput('')} className="rounded p-0.5 hover:bg-surface-2 hover:text-foreground" aria-label={t('rightSidebar.clearSearchExclude')}><RiCloseLine size={11} /></button>}
+                    </label>
+                    {searchMode === 'content' && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1" role="group" aria-label={t('rightSidebar.contentSearchOptions')}>
+                        {([
+                          [searchCaseSensitive, () => setSearchCaseSensitive((value) => !value), RiCaseSensitive, t('rightSidebar.matchCase')],
+                          [searchWholeWord, () => setSearchWholeWord((value) => !value), RiWholeWord, t('rightSidebar.matchWholeWord')],
+                          [searchRegex, () => setSearchRegex((value) => !value), RiRegex, t('rightSidebar.useRegex')],
+                        ] as const).map(([active, toggle, Icon, label]) => (
+                          <button key={label} type="button" onClick={toggle} aria-pressed={active} className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] transition ${active ? 'bg-primary/15 text-primary' : 'bg-surface text-muted-foreground hover:bg-surface-elevated hover:text-foreground'}`}>
+                            <Icon size={12} />{label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
-              </div>
+              </>
             )}
           </div>
         )}

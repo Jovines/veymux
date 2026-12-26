@@ -47,3 +47,15 @@ it('suspends background work and aborts requests and subscriptions on leaving th
   expect(refresh.mock.calls[1][0].aborted).toBe(true);
   act(() => index(['first', 'second', 'third'])); await tick(); expect(refresh).toHaveBeenCalledTimes(2);
 });
+it('wakes immediately when a streaming reply starts without adding it to unread ids', async () => {
+  vi.useFakeTimers(); index(['first'], ['first']);
+  const refresh = vi.fn(async () => {}), failure = vi.fn();
+  renderHook(() => useChatHistorySync(id, true, refresh, failure)); await tick();
+  expect(refresh).toHaveBeenCalledTimes(1);
+  act(() => {
+    useTerminalStore.getState().setSessionChatIndex(id, { conversationId: 'conversation', messageIds: ['first'], viewedMessageIds: ['first'], streamingIds: ['stream-1'] });
+  });
+  await tick();
+  expect(refresh).toHaveBeenCalledTimes(2);
+  expect(useTerminalStore.getState().sessions.get(id)?.chatAttention?.unreadIds).toEqual([]);
+});

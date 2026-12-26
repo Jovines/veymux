@@ -24,7 +24,8 @@ import { useKeyboardFocusGuard } from '../../hooks/useKeyboardFocusGuard';
 import './sessionChat.css';
 import { authorizeOwnedTerminalPaste } from '../../terminal/ownedPaste';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AtSign, ArrowDown, ArrowUp, ChevronUp, CornerDownRight, LoaderCircle, MessageCircle, Paperclip, Quote, RefreshCw, TerminalSquare, X } from 'lucide-react';
+import { AtSign, ArrowDown, ArrowUp, ChevronDown, ChevronUp, CornerDownRight, LoaderCircle, MessageCircle, Paperclip, Quote, RefreshCw, Search, TerminalSquare, X } from 'lucide-react';
+import { useI18n } from '../../i18n';
 import { currentSecureClient, savedConnection } from '../../federation/browserIntegration';
 import { ChatTimeline, ChatReferenceCard, ChatUserMessage, chatTime } from './ChatTimeline';
 import { composeChatContent, parseChatContent, type ChatReference } from './chatReferences';
@@ -57,7 +58,29 @@ interface ReplyVisit {
 const button = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-3 text-sm transition hover:bg-surface-2 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 const floatingButton = 'inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 whitespace-nowrap rounded-lg border border-border/70 bg-surface px-2.5 text-[11px] leading-4 shadow-sm transition-colors hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-7';
 const noUnreadMessages: string[] = [];
+function readDraftStorage(key: string): string | null {
+  try {
+    const session = sessionStorage.getItem(key);
+    if (session !== null) return session;
+  } catch { /* Storage may be unavailable. */ }
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function writeDraftStorage(key: string, value: string | null): void {
+  try {
+    if (value === null || value === '') sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, value);
+  } catch { /* Storage may be unavailable. */ }
+  try {
+    if (value === null || value === '') localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch { /* Storage may be unavailable. */ }
+}
 function SessionChatContent({ sessionId, name = '当前会话', canWrite: requestedWrite = true, active = true, visible = active, terminalLink = false, onKeyboardChange, onReadyChange, onTerminal }: { sessionId: string; name?: string; canWrite?: boolean; active?: boolean; visible?: boolean; terminalLink?: boolean; onKeyboardChange?: (open: boolean) => void; onReadyChange?: (ready: boolean) => void; onTerminal: () => void }) {
+  const { t } = useI18n();
   const startup = useSessionChatStartup(sessionId);
   const startupRef = useRef(startup); startupRef.current = startup;
   const [freshLaunch] = useState(!!startup);
@@ -78,8 +101,8 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
   const [hasOlder, setHasOlder] = useState(snapshot?.hasOlder ?? false);
   const [olderLoading, setOlderLoading] = useState(false);
   const [replyPending, setReplyPending] = useState(snapshot?.replyPending);
-  const [draft, setDraft] = useState(() => { try { return sessionStorage.getItem(`${storageKey}:draft`) || ''; } catch { return ''; } });
-  const [extras, setExtras] = useState(() => { try { return parseChatDraft(sessionStorage.getItem(`${storageKey}:extras`) || ''); } catch { return parseChatDraft(''); } });
+  const [draft, setDraft] = useState(() => readDraftStorage(`${storageKey}:draft`) || '');
+  const [extras, setExtras] = useState(() => parseChatDraft(readDraftStorage(`${storageKey}:extras`) || ''));
   const attachments = extras.attachments, mentions = activeChatMentions(draft, extras.mentions), quotes = activeChatQuotes(draft, extras.quotes ?? []);
   const [caret, setCaret] = useState(draft.length), [dismissedMention, setDismissedMention] = useState<string | null>(null);
   const [memberIndex, setMemberIndex] = useState(0);
@@ -92,8 +115,8 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
   const memberOptions = roster.members.filter(member => `${member.name} ${member.subtitle || ''} ${member.groupName}`.toLocaleLowerCase().includes((mentionMatch?.[1] || '').toLocaleLowerCase()));
   const selectedMemberIndex = Math.min(memberIndex, Math.max(0, memberOptions.length - 1));
   useEffect(() => { setMemberIndex(0); }, [mentionKey]);
-  useEffect(() => { try { const storedQuotes = extras.quotes ?? []; sessionStorage.setItem(`${storageKey}:extras`, composeChatDraft([...extras.mentions.map(mentionToken), ...storedQuotes.map(quoteToken)].join(' '), attachments, extras.mentions, storedQuotes)); } catch { /* Keep in-memory attachments. */ } }, [storageKey, extras, attachments]);
-  const [reference, setReference] = useState<ChatReference | null>(() => { try { const value = JSON.parse(sessionStorage.getItem(`${storageKey}:reference`) || 'null'); return value && typeof value.author === 'string' && typeof value.time === 'string' && typeof value.text === 'string' ? value : null; } catch { return null; } });
+  useEffect(() => { const storedQuotes = extras.quotes ?? []; const serialized = composeChatDraft([...extras.mentions.map(mentionToken), ...storedQuotes.map(quoteToken)].join(' '), attachments, extras.mentions, storedQuotes); writeDraftStorage(`${storageKey}:extras`, serialized.trim() ? serialized : null); }, [storageKey, extras, attachments]);
+  const [reference, setReference] = useState<ChatReference | null>(() => { try { const value = JSON.parse(readDraftStorage(`${storageKey}:reference`) || 'null'); return value && typeof value.author === 'string' && typeof value.time === 'string' && typeof value.text === 'string' ? value : null; } catch { return null; } });
   const [selectedReference, setSelectedReference] = useState<ChatTextSelection | null>(null);
   const [agentName, setAgentName] = useState(snapshot?.agentName ?? startup?.agent.displayName ?? '助手');
   const [agentSlug, setAgentSlug] = useState<string | undefined>(snapshot?.agentSlug ?? startup?.agent.slug);
@@ -291,15 +314,25 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
     insertText(`${quoteToken(quote)} `, true, insertion);
     setError(''); window.getSelection()?.removeAllRanges();
   }, [active, canWrite, draft]);
+  const messageAuthor = useCallback((message: ChatMessage) => {
+    if (message.role === 'user') return '用户';
+    if (message.role === 'peer' && message.peer) {
+      const peerNames = message.peer.targets?.length
+        ? message.peer.targets.map(target => target.name).join('、')
+        : message.peer.name;
+      return message.peer.direction === 'incoming' ? `${peerNames} → ${agentName}` : `${agentName} → ${peerNames}`;
+    }
+    return agentName;
+  }, [agentName]);
   const quoteMessage = useCallback((message: ChatMessage, selected?: string) => {
-    quoteReference({ author: message.role === 'user' ? '用户' : agentName, time: chatTime(message.createdAt), text: selected || chatDraftSummary(parseChatContent(message.content).text) });
-  }, [agentName, quoteReference]);
+    quoteReference({ author: messageAuthor(message), time: chatTime(message.createdAt), text: selected || chatDraftSummary(parseChatContent(message.content).text) });
+  }, [messageAuthor, quoteReference]);
   const quoteSelection = () => {
     if (!selectedReference) return;
     const parts = selectedReference.parts.map(part => ({ ...part, message: messages.find(message => message.id === part.id) }));
     if (parts.some(part => !part.message)) return;
     if (parts.length === 1) { quoteMessage(parts[0].message!, parts[0].text); return; }
-    quoteReference({ author: '对话摘录', time: chatTime(parts[0].message!.createdAt), text: parts.map(part => `${part.message!.role === 'user' ? '用户' : agentName} · ${chatTime(part.message!.createdAt)}\n${part.text}`).join('\n\n') });
+    quoteReference({ author: '对话摘录', time: chatTime(parts[0].message!.createdAt), text: parts.map(part => `${messageAuthor(part.message!)} · ${chatTime(part.message!.createdAt)}\n${part.text}`).join('\n\n') });
   };
   useEffect(() => {
     const root = section.current;
@@ -321,7 +354,7 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
     };
     document.addEventListener('selectionchange', changed); return () => { document.removeEventListener('selectionchange', changed); root?.removeAttribute('data-chat-text-selection'); };
   }, [active, canWrite]);
-  useEffect(() => { try { if (reference) sessionStorage.setItem(`${storageKey}:reference`, JSON.stringify(reference)); else sessionStorage.removeItem(`${storageKey}:reference`); } catch { /* Keep the current quote. */ } }, [storageKey, reference]);
+  useEffect(() => { writeDraftStorage(`${storageKey}:reference`, reference ? JSON.stringify(reference) : null); }, [storageKey, reference]);
   const endpoint = `/api/terminal/${encodeURIComponent(sessionId)}/chat`;
   const applyMessages = useCallback((items: ChatMessage[], replace = false) => {
     const next = mergeChatMessages(replace ? [] : historyMessages.current, items);
@@ -365,7 +398,7 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
     // Follow short replies, but never scroll past the opening of a new reply
     // just because a whole long result (or several replies) arrived at once.
     if (!latest && current.length && nearBottom.current) {
-      liveScrollTarget.current = items.find(message => message.role === 'assistant' && !existing.has(message.id))?.id;
+      liveScrollTarget.current = items.find(message => (message.role === 'assistant' || message.role === 'peer') && !existing.has(message.id))?.id;
     }
     if (pageState.current.hasNewer || current.length && !nearBottom.current && items.some(message => !existing.has(message.id))) setUnseen(true);
     applyMessages(incoming, replace);
@@ -409,11 +442,11 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
   useEffect(() => () => { generation.current++; }, []);
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      try { sessionStorage.setItem(`${storageKey}:draft`, draft); } catch { /* Storage may be unavailable. */ }
+      writeDraftStorage(`${storageKey}:draft`, draft || null);
     }, 300);
     return () => {
       window.clearTimeout(timer);
-      try { sessionStorage.setItem(`${storageKey}:draft`, draft); } catch { /* Storage may be unavailable. */ }
+      writeDraftStorage(`${storageKey}:draft`, draft || null);
     };
   }, [storageKey, draft]);
   useEffect(() => { try { if (pending) sessionStorage.setItem(`${storageKey}:pending`, JSON.stringify(pending)); else sessionStorage.removeItem(`${storageKey}:pending`); } catch { /* Keep the in-memory draft. */ } }, [storageKey, pending]);
@@ -684,9 +717,130 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
   const pendingMessageNode = useMemo(() => (
     pending ? <ChatUserMessage content={pending.content} createdAt={pending.createdAt} status={sending ? '发送中…' : '待重试'}>{!sending && <><button type="button" className="min-h-9 rounded-lg px-2 hover:bg-surface-2" onClick={() => { const parsed = parseChatContent(pending.content); const restored = parseChatDraft(parsed.text); writeEditorDraft(restored.text, restored.text.length, true); setExtras(restored); setReference(parsed.reference); setPending(null); setError(''); focusKeyboardInput(input.current); }}>修改草稿</button><button type="button" className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-primary hover:bg-surface-2" disabled={!canWrite || agentAvailable !== true} onClick={() => void send(pending)}><RefreshCw size={12} />重试发送</button></>}</ChatUserMessage> : undefined
   ), [pending, sending, canWrite, agentAvailable, send, writeEditorDraft, setExtras]);
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const [chatSearchQuery, setChatSearchQuery] = useState('');
+  const [chatSearchIndex, setChatSearchIndex] = useState(0);
+  const chatSearchInputRef = useRef<HTMLInputElement>(null);
+  const chatSearchMatches = useMemo(() => {
+    const q = chatSearchQuery.trim().toLocaleLowerCase();
+    if (!q) return [];
+    return displayMessages
+      .filter((message) => (message.content ?? '').toLocaleLowerCase().includes(q)
+        || (message.peer?.name ?? '').toLocaleLowerCase().includes(q)
+        || (message.peer?.targets?.some(target => target.name.toLocaleLowerCase().includes(q)) ?? false)
+        || (message.peer?.groupName ?? '').toLocaleLowerCase().includes(q))
+      .map((message) => message.id);
+  }, [displayMessages, chatSearchQuery]);
+  const focusChatSearchMatch = useCallback((matchId: string | undefined) => {
+    if (!matchId) return;
+    setLocatedMessageId(matchId);
+    const node = scroll.current?.querySelector<HTMLElement>(`[data-chat-message="${CSS.escape(matchId)}"]`);
+    if (node && typeof node.scrollIntoView === 'function') {
+      node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, []);
+  useEffect(() => {
+    if (!chatSearchOpen) return;
+    if (!chatSearchMatches.length) { setChatSearchIndex(0); return; }
+    const latestIndex = chatSearchMatches.length - 1;
+    setChatSearchIndex(latestIndex);
+    focusChatSearchMatch(chatSearchMatches[latestIndex]);
+  }, [chatSearchOpen, chatSearchQuery, chatSearchMatches.length, focusChatSearchMatch]);
+  const openChatSearch = useCallback(() => {
+    setChatSearchOpen(true);
+    requestAnimationFrame(() => {
+      chatSearchInputRef.current?.focus({ preventScroll: true });
+      chatSearchInputRef.current?.select();
+    });
+  }, []);
+  const stepChatSearch = useCallback((delta: number) => {
+    if (!chatSearchMatches.length) return;
+    const next = (chatSearchIndex + delta + chatSearchMatches.length) % chatSearchMatches.length;
+    setChatSearchIndex(next);
+    focusChatSearchMatch(chatSearchMatches[next]);
+  }, [chatSearchIndex, chatSearchMatches, focusChatSearchMatch]);
+  useEffect(() => {
+    if (!active || !visible) {
+      setChatSearchOpen(false);
+      return;
+    }
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: string }>).detail;
+      if (detail?.sessionId && detail.sessionId !== sessionId) return;
+      openChatSearch();
+    };
+    window.addEventListener('veymux:open-session-search', handler);
+    return () => window.removeEventListener('veymux:open-session-search', handler);
+  }, [active, visible, sessionId, openChatSearch]);
   const composedForLength = composeChatContent(composeChatDraft(draft, attachments, mentions, quotes), reference);
   const tooLong = composedForLength.length * 3 > 32000 && new TextEncoder().encode(composedForLength).byteLength > 32000;
-  return <section ref={section} style={keyboardLayout.rootStyle} data-session-chat onDragEnter={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); dragDepth.current++; if (canWrite) setDragging(true); } }} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = canWrite ? 'copy' : 'none'; } }} onDragLeave={event => { if (event.dataTransfer.types.includes('Files')) { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false); } }} onDrop={event => { let draggedReference: string | null; try { draggedReference = readFileReferenceDrag(event.dataTransfer); } catch (error) { event.preventDefault(); setError(error instanceof Error ? error.message : '文件引用无效'); return; } if (draggedReference && active && canWrite) { event.preventDefault(); event.stopPropagation(); insertReference(draggedReference, readContextReferenceDrag(event.dataTransfer)); return; } const files = Array.from(event.dataTransfer.files); if (files.length) { event.preventDefault(); event.stopPropagation(); setDragging(false); dragDepth.current = 0; transfer.addFiles(files); } else if (canWrite && (event.target as Element).closest('[data-chat-composer]')) { const text = event.dataTransfer.getData('text/plain'); if (text) { event.preventDefault(); insertText(text); } } }} onKeyDown={e => e.stopPropagation()} className="session-chat relative grid h-full min-h-0 grid-rows-[minmax(0,1fr)_auto] bg-[var(--chrome-bg)] text-foreground" aria-label={`${name}对话`}>
+  return <section ref={section} style={keyboardLayout.rootStyle} data-session-chat onDragEnter={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); dragDepth.current++; if (canWrite) setDragging(true); } }} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = canWrite ? 'copy' : 'none'; } }} onDragLeave={event => { if (event.dataTransfer.types.includes('Files')) { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false); } }} onDrop={event => { let draggedReference: string | null; try { draggedReference = readFileReferenceDrag(event.dataTransfer); } catch (error) { event.preventDefault(); setError(error instanceof Error ? error.message : '文件引用无效'); return; } if (draggedReference && active && canWrite) { event.preventDefault(); event.stopPropagation(); insertReference(draggedReference, readContextReferenceDrag(event.dataTransfer)); return; } const files = Array.from(event.dataTransfer.files); if (files.length) { event.preventDefault(); event.stopPropagation(); setDragging(false); dragDepth.current = 0; transfer.addFiles(files); } else if (canWrite && (event.target as Element).closest('[data-chat-composer]')) { const text = event.dataTransfer.getData('text/plain'); if (text) { event.preventDefault(); insertText(text); } } }} onKeyDown={e => { if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') { e.preventDefault(); e.stopPropagation(); openChatSearch(); return; } e.stopPropagation(); }} className="session-chat relative grid h-full min-h-0 grid-rows-[minmax(0,1fr)_auto] bg-[var(--chrome-bg)] text-foreground" aria-label={`${name}对话`}>
+    {chatSearchOpen && (
+      <div
+        data-chat-search-bar="true"
+        role="search"
+        aria-label={t('chatTools.searchMessages')}
+        className="absolute right-3 top-2 z-30 flex max-w-[calc(100%-1.5rem)] items-center gap-1.5 rounded-xl border border-border/70 bg-surface/95 px-2.5 py-1.5 shadow-[0_8px_24px_var(--app-shadow-soft)] backdrop-blur-md"
+        onKeyDown={(event) => event.stopPropagation()}
+      >
+        <Search size={13} className="shrink-0 text-muted-foreground" />
+        <input
+          ref={chatSearchInputRef}
+          type="text"
+          value={chatSearchQuery}
+          onChange={(event) => setChatSearchQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              setChatSearchOpen(false);
+            } else if (event.key === 'Enter') {
+              event.preventDefault();
+              stepChatSearch(event.shiftKey ? -1 : 1);
+            }
+          }}
+          placeholder={t('chatTools.searchPlaceholder')}
+          aria-label={t('chatTools.searchPlaceholder')}
+          className="w-36 min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground/70 focus:outline-none sm:w-52"
+        />
+        {chatSearchQuery.trim() && (
+          <span
+            data-chat-search-count="true"
+            className={`shrink-0 font-mono text-[10px] ${chatSearchMatches.length === 0 ? 'text-destructive' : 'text-muted-foreground'}`}
+          >
+            {chatSearchMatches.length > 0
+              ? t('chatTools.matchCount', { current: Math.min(chatSearchIndex, chatSearchMatches.length - 1) + 1, total: chatSearchMatches.length })
+              : t('chatTools.noMatches')}
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={() => stepChatSearch(-1)}
+          disabled={chatSearchMatches.length === 0}
+          aria-label={t('chatTools.previousMatch')}
+          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition hover:bg-surface-2 hover:text-foreground disabled:opacity-35"
+        >
+          <ChevronUp size={14} />
+        </button>
+        <button
+          type="button"
+          onClick={() => stepChatSearch(1)}
+          disabled={chatSearchMatches.length === 0}
+          aria-label={t('chatTools.nextMatch')}
+          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition hover:bg-surface-2 hover:text-foreground disabled:opacity-35"
+        >
+          <ChevronDown size={14} />
+        </button>
+        <button
+          type="button"
+          onClick={() => setChatSearchOpen(false)}
+          aria-label={t('chatTools.closeSearch')}
+          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
+        >
+          <X size={13} />
+        </button>
+      </div>
+    )}
     {mediaSettingsOpen && active && canWrite && <ChatMediaSettingsDialog close={() => setMediaSettingsOpen(false)} />}
     <MediaUploadToast result={active ? transfer.mediaResult : null} onDismiss={transfer.dismissMediaResult} />
     <div ref={scroll} style={keyboardLayout.contentStyle} className="session-chat-scroll min-h-0 overflow-y-auto overscroll-contain px-4 [overflow-anchor:none] sm:px-8" onScroll={() => { const el = scroll.current!; if (!active || !el.clientHeight) return; scrollPosition.current = el.scrollTop; captureAnchor(); const programmed = programmaticScrollTop.current; programmaticScrollTop.current = undefined; if (programmed !== undefined && Math.abs(el.scrollTop - programmed) < 1) return; nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96; setUnseen(!nearBottom.current || pageState.current.hasNewer); if (el.scrollTop < el.clientHeight) void loadOlder(); }}>
@@ -743,7 +897,7 @@ function SessionChatContent({ sessionId, name = '当前会话', canWrite: reques
         <div data-chat-composer-toolbar className="mt-1 flex items-center gap-1">
         <button type="button" aria-label="添加文件" title="添加文件，也可拖入或粘贴" className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-surface-2 disabled:opacity-30" disabled={!canWrite || transfer.busy} onPointerDown={event => event.preventDefault()} onClick={() => filePicker.current?.click()}><Paperclip size={18} /></button>
         {canMention && <button type="button" aria-label="提及协作成员" title="提及协作成员" className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-surface-2" onPointerDown={event => event.preventDefault()} onClick={() => { const node = input.current; const current = node ? readChatEditor(node) : { start: draft.length, end: draft.length }; const start = current.start, end = current.end; const prefix = start && !/\s$/.test(draft.slice(0, start)) ? ' @' : '@'; writeEditorDraft(draft.slice(0, start) + prefix + draft.slice(end), start + prefix.length, true); setCaret(start + prefix.length); setDismissedMention(null); focusKeyboardInput(input.current);  }}><AtSign size={18} /></button>}
-        <ChatComposerActions sessionId={sessionId} active={active && !chatUnavailable} canWrite={canWrite} mediaBusy={transfer.busy} onMediaSettings={() => setMediaSettingsOpen(true)} {...displayActions} onOpen={() => { setDismissedMention(mentionKey); setSelectedReference(null); }} />
+        <ChatComposerActions sessionId={sessionId} active={active && !chatUnavailable} canWrite={canWrite} mediaBusy={transfer.busy} onMediaSettings={() => setMediaSettingsOpen(true)} onSearchMessages={displayMessages.length > 0 ? openChatSearch : undefined} {...displayActions} onOpen={() => { setDismissedMention(mentionKey); setSelectedReference(null); }} />
         <span className="session-chat-keyboard-hint hidden min-w-0 flex-1 px-2 text-[11px] text-muted-foreground/60 sm:block">Enter 发送 · Shift + Enter 换行</span>
         <span className="flex-1 sm:hidden" aria-hidden="true" />
         <button type="submit" aria-label="发送消息" onPointerDown={e => { if (document.activeElement === input.current) e.preventDefault(); }} className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground transition hover:opacity-90 disabled:opacity-30" disabled={sending || transfer.busy || !!pending || (!draft.trim() && !attachments.length) || tooLong || !canWrite || agentAvailable !== true}><ArrowUp size={19} /></button>

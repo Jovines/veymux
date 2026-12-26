@@ -14,7 +14,12 @@ const button = 'inline-flex min-h-11 shrink-0 items-center justify-center gap-2 
 const field = 'mt-1 min-h-11 w-full rounded-lg border border-border bg-surface p-2 text-sm';
 const request = <T,>(suffix = '', body?: unknown) => operationsRequest<T>(`/workspaces${suffix}`, body === undefined ? undefined : { method: 'POST', body: JSON.stringify(body) });
 const stamp = (v: number | null) => v ? new Date(v).toLocaleString() : '—';
-export default function PersistentWorkspaces({ activeSessionId, onOpenSidebar }: { activeSessionId: string | null; onOpenSidebar: () => void }) {
+const WORKSPACE_EXAMPLES: ReadonlyArray<readonly [string, string]> = [
+  ['旅行观察', '持续观察合适的旅行方案，保存历史与来源，并发布便于比较的成果页。'],
+  ['技术简报', '定期整理我关注的技术进展，附原始来源，持续更新简报页面。'],
+  ['项目周报', '根据项目的实际变化整理周报，保留验证依据和需要处理的事项。'],
+];
+export default function PersistentWorkspaces({ activeSessionId, onOpenSidebar, leftSidebarVisible = false }: { activeSessionId: string | null; onOpenSidebar: () => void; leftSidebarVisible?: boolean }) {
   const directory = useSessionDirectory();
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const selected = useCollaborationNavigation(state => state.workspaceId);
@@ -54,7 +59,7 @@ export default function PersistentWorkspaces({ activeSessionId, onOpenSidebar }:
   const version = versions.find(v => v.id === (versionId ?? w?.currentVersionId));
   useEffect(() => { if (!versionId && w?.currentVersionId) setVersion(w.currentVersionId); }, [w?.currentVersionId, versionId]);
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(''), 5000); return () => window.clearTimeout(timer); }, [notice]);
-  const edit = (item?: PersistentWorkspace) => { setName(item?.name ?? ''); setGoal(item?.goal ?? ''); setSession(item?.sessionId ?? activeSessionId ?? directory[0]?.sessionId ?? ''); setFrequency(item?.schedule?.kind ?? 'manual'); setTime(item?.schedule?.kind === 'daily' ? item.schedule.time : item?.schedule?.kind === 'interval' ? String(item.schedule.everyMinutes) : '09:00'); setEditing(item ?? 'new'); setError(''); };
+  const edit = (item?: PersistentWorkspace, preset?: readonly [string, string]) => { setName(preset?.[0] ?? item?.name ?? ''); setGoal(preset?.[1] ?? item?.goal ?? ''); setSession(item?.sessionId ?? activeSessionId ?? directory[0]?.sessionId ?? ''); setFrequency(item?.schedule?.kind ?? 'manual'); setTime(item?.schedule?.kind === 'daily' ? item.schedule.time : item?.schedule?.kind === 'interval' ? String(item.schedule.everyMinutes) : '09:00'); setEditing(item ?? 'new'); setError(''); };
   const pick = (id: string) => { select(id); setVersion(null); setTab('result'); setNotice(''); };
   const save = async (event: React.FormEvent) => {
     event.preventDefault(); const old = editing === 'new' ? null : editing;
@@ -80,7 +85,9 @@ export default function PersistentWorkspaces({ activeSessionId, onOpenSidebar }:
 
   return <section className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-[var(--chrome-bg)] text-foreground" aria-label="持续工作空间">
     <header data-workspace-header className="flex min-h-16 shrink-0 items-center gap-1 px-2 sm:gap-2 sm:px-4">
-      <button className={quiet} aria-label={w ? '返回工作空间列表' : '打开侧栏'} title={w ? '所有工作空间' : '打开侧栏'} onClick={() => w ? select(null) : onOpenSidebar()}>{w ? <ArrowLeft size={18}/> : <Menu size={18}/>}</button>
+      {(w || !leftSidebarVisible) && (
+        <button className={quiet} aria-label={w ? '返回工作空间列表' : '打开侧栏'} title={w ? '所有工作空间' : '打开侧栏'} onClick={() => w ? select(null) : onOpenSidebar()}>{w ? <ArrowLeft size={18}/> : <Menu size={18}/>}</button>
+      )}
       <div className="min-w-0 flex-1"><h1 className="truncate text-sm font-semibold sm:text-base">{w?.name ?? '工作空间'}</h1>
         <p className="truncate text-xs text-muted-foreground" title={w ? `${w.goal} · ${planLabel(w)} · ${snapshot?.timezone}` : undefined}>
           {w ? active ? status[active.status] : version ? `更新于 ${shortTime(version.createdAt)}` : '等待首次成果' : '目标、成果与每一次更新'}
@@ -94,7 +101,7 @@ export default function PersistentWorkspaces({ activeSessionId, onOpenSidebar }:
     {notice && <div role="status" className="flex shrink-0 items-center gap-2 px-4 py-2 text-xs text-primary"><Check size={14}/><span className="flex-1">{notice}</span><button aria-label="关闭提示" className="min-h-11 min-w-11" onClick={() => setNotice('')}><X size={14}/></button></div>}
     {!snapshot ? <div className="p-6 text-sm text-muted-foreground" role="status">{loadError ? '暂时无法加载工作空间，请重试。' : '正在加载工作空间…'}</div> : !w ?
       <div className="min-h-0 flex-1 overflow-auto px-4 pb-6 sm:px-6">
-        {!snapshot.workspaces.length ? <div className="mx-auto max-w-xl py-10 sm:py-16"><Layers size={32} className="mb-5 text-primary"/><h2 className="text-2xl font-semibold">从一件想持续做的事开始</h2><p className="mb-6 mt-3 text-sm leading-6 text-muted-foreground">给 Agent 一个目标。每次完成后的成果，都留在这里。</p><div className="mb-6 flex flex-wrap gap-2">{['旅行观察','技术简报','项目周报'].map(example => <span key={example} className="rounded-full bg-surface-2 px-3 py-1 text-xs text-muted-foreground">{example}</span>)}</div><p className="text-sm text-muted-foreground">点击右上角「新建」，选择一个 Agent 会话即可开始。</p></div> : <>
+        {!snapshot.workspaces.length ? <div className="mx-auto max-w-xl py-10 sm:py-16"><Layers size={32} className="mb-5 text-primary"/><h2 className="text-2xl font-semibold">从一件想持续做的事开始</h2><p className="mb-6 mt-3 text-sm leading-6 text-muted-foreground">给 Agent 一个目标。每次完成后的成果，都留在这里。</p><div className="mb-6 flex flex-wrap gap-2">{WORKSPACE_EXAMPLES.map(([title, exampleGoal]) => <button key={title} type="button" onClick={() => edit(undefined, [title, exampleGoal])} className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-1.5 text-xs font-medium text-foreground transition hover:bg-surface-elevated hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><Plus size={12} className="text-primary" />{title}</button>)}</div><p className="text-sm text-muted-foreground">点击上方模板或右上角「新建」，选择一个 Agent 会话即可开始。</p></div> : <>
           <div className="mb-4 mt-2 flex flex-wrap items-center justify-between gap-3">
             <div className="flex gap-1" aria-label="筛选工作空间">{([['all','全部',overview.length],['attention','需处理',overview.filter(x=>x.run?.status==='failed').length],['published','有成果',overview.filter(x=>!!x.result).length]] as const).map(([value,label,count]) => <button key={value} aria-pressed={filter===value} className={`${quiet} ${filter===value?'bg-surface-2 text-foreground':''}`} onClick={()=>setFilter(value)}>{label}<span className="text-xs tabular-nums text-muted-foreground">{count}</span></button>)}</div>
             <label className="flex min-h-11 w-full items-center gap-2 rounded-lg bg-surface px-3 sm:w-60"><Search size={15} className="text-muted-foreground"/><input aria-label="搜索工作空间" type="search" value={query} onChange={e=>setQuery(e.target.value)} placeholder="搜索名称或目标" className="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none focus-visible:ring-1 focus-visible:ring-ring"/></label>
@@ -125,7 +132,7 @@ export default function PersistentWorkspaces({ activeSessionId, onOpenSidebar }:
       <form onSubmit={event=>void save(event)} className="flex max-h-[90dvh] flex-col">
         <div className="flex shrink-0 items-center justify-between px-5 py-3"><h2 id="workspace-form-title" className="text-lg font-semibold">{editing==='new'?'新建工作空间':'工作空间设置'}</h2><button type="button" className={quiet} onClick={()=>setEditing(null)}>取消</button></div>
         <div className="min-h-0 flex-1 overflow-auto px-5 pb-4">
-          {editing==='new'&&<div className="mb-4"><p className="mb-2 text-xs text-muted-foreground">从一个例子开始，也可以自由填写</p><div className="flex flex-wrap gap-2">{[['旅行观察','持续观察合适的旅行方案，保存历史与来源，并发布便于比较的成果页。'],['技术简报','定期整理我关注的技术进展，附原始来源，持续更新简报页面。'],['项目周报','根据项目的实际变化整理周报，保留验证依据和需要处理的事项。']].map(([title,goal])=><button type="button" key={title} className="min-h-11 rounded-full bg-surface-2 px-3 text-xs hover:text-primary" onClick={()=>setExample(title,goal)}>{title}</button>)}</div></div>}
+          {editing==='new'&&<div className="mb-4"><p className="mb-2 text-xs text-muted-foreground">从一个例子开始，也可以自由填写</p><div className="flex flex-wrap gap-2">{WORKSPACE_EXAMPLES.map(([title,goal])=><button type="button" key={title} className="min-h-11 rounded-full bg-surface-2 px-3 text-xs hover:text-primary" onClick={()=>setExample(title,goal)}>{title}</button>)}</div></div>}
           <label className="block text-sm">名称<input required maxLength={120} value={name} onChange={e=>setName(e.target.value)} className={field} placeholder="例如：旅行观察"/></label>
           <label className="mt-3 block text-sm">希望持续完成什么<textarea required maxLength={20000} rows={3} value={goal} onChange={e=>setGoal(e.target.value)} className={field} placeholder="写下目标和偏好，方法交给 Agent。"/></label>
           <label className="mt-3 block text-sm">执行会话<select aria-label="执行会话" required className={field} value={session} onChange={e=>setSession(e.target.value)}><option value="">选择一个 Agent 会话</option>{!directory.some(s=>s.sessionId===session)&&session&&<option value={session}>原会话 · 当前不在目录中</option>}{directory.map(s=><option key={s.sessionId} value={s.sessionId}>{s.displayName}{s.displaySubtitle?` · ${s.displaySubtitle}`:''}</option>)}</select></label><p className="mt-1 text-xs text-muted-foreground">会话中需有运行中的 Agent；关闭网页后计划仍可执行。</p>

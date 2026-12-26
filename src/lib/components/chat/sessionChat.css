@@ -1,5 +1,23 @@
 /* Native scrolling needs both the page and the session swiper to permit x pans. */
 .swiper.session-chat-swiper { touch-action: pan-x pan-y; }
+/* Chat has no sidebar drag recognizer: keep code block horizontal scrolling
+   native even when sidebarSelection.css sets touch-action: pan-y on
+   .veymux-native-select pre for the right-sidebar gesture arbiter. */
+[data-session-chat] .veymux-native-select pre.veymux-file-preview-horizontal-scroll,
+[data-session-chat] pre.veymux-file-preview-horizontal-scroll {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  touch-action: pan-x pan-y;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
 /* The replica and real editor share one grid cell. A trailing space in the
    replica preserves the last empty line, without resetting the live height. */
 .session-chat-input, .session-chat-input-sizer { min-height: 44px; max-height: 176px; }

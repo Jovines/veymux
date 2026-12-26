@@ -22,7 +22,7 @@ declare module 'vitest/browser' {
 let reactRoot: Root | undefined;
 afterEach(async () => {
   reactRoot?.unmount(); reactRoot = undefined;
-  clearChatSnapshots(); sessionStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals();
+  clearChatSnapshots(); sessionStorage.clear(); localStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals();
   document.body.replaceChildren(); document.documentElement.removeAttribute('style');
   await page.viewport(390, 844);
 });

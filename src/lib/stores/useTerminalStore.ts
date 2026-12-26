@@ -757,7 +757,8 @@ export const useTerminalStore = create<TerminalStore>((set, get) => {
 
   setSessionChatIndex: (sessionId, index) => {
     if (!index || typeof index.conversationId !== 'string' || !Array.isArray(index.messageIds) || index.messageIds.some(id => typeof id !== 'string')
-      || index.viewedMessageIds !== undefined && (!Array.isArray(index.viewedMessageIds) || index.viewedMessageIds.some(id => typeof id !== 'string'))) return;
+      || index.viewedMessageIds !== undefined && (!Array.isArray(index.viewedMessageIds) || index.viewedMessageIds.some(id => typeof id !== 'string'))
+      || index.streamingIds !== undefined && (!Array.isArray(index.streamingIds) || index.streamingIds.some(id => typeof id !== 'string'))) return;
     const previousIndex = get().sessions.get(sessionId)?.chatAttention?.index;
     if (index.viewedMessageIds && previousIndex?.conversationId === index.conversationId && previousIndex.viewedMessageIds) {
       // An older HTTP snapshot must not undo a newer stream acknowledgement.

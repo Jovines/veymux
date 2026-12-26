@@ -3,7 +3,7 @@ import type { SessionChatAttention } from '../../server/shared/sessionChatAttent
 
 /** Chat-specific activity falls back to Terminal rules until content exists. */
 export function isChatActivityEnabled(attention?: SessionChatAttention): boolean {
-  return !!attention?.mode && (attention.hasMessages ?? !!attention.index?.messageIds.length);
+  return !!attention?.mode && (attention.hasMessages ?? (!!attention.index?.messageIds.length || !!attention.index?.streamingIds?.length));
 }
 
 export function sessionNeedsReview(state?: { agentNeedsReview?: boolean; chatAttention?: SessionChatAttention }): boolean {

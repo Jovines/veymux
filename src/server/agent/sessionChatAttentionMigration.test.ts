@@ -74,16 +74,23 @@ it('keeps attention enabled after clearing the store and creating a new conversa
   expect(f.unread(new CollaborationStore(f.file))).toEqual([reply.id]);
 });
 
-it('retains attention for an unfinished stream and recognizes legacy conversation bindings', () => {
+it('defers attention until an unfinished stream completes and recognizes legacy conversation bindings', () => {
   const f = fixture();
   const body = (text: string) => JSON.stringify({ text, ui: `root = TextContent("${text}")` });
   const stream = f.store.storeIntegrationReply(f.request.id, 'agent', body('生成中'), { idempotencyKey: 'stream-start', metadata: { openui: { version: 2, streaming: true } } });
   f.legacy(document => { delete document.groups[0].sessionChatSessionId; });
   const upgraded = new CollaborationStore(f.file);
   expect(upgraded.getSessionChat('agent')?.id).toBe(f.group.id);
-  expect(f.unread(upgraded)).toEqual([stream.id]);
+  // While still streaming, the reply cannot be acknowledged as viewed, so it must
+  // not stick in unread attention — it stays tracked in streamingIds for live sync.
+  expect(f.unread(upgraded)).toEqual([]);
+  expect(sessionChatIndex(upgraded, 'agent').streamingIds).toEqual([stream.id]);
   upgraded.updateIntegrationUIReply(f.request.id, stream.id, 'agent', body('完成'), { idempotencyKey: 'stream-end', metadata: { openui: { version: 2, streaming: false } } }, 0);
-  expect(f.unread(new CollaborationStore(f.file))).toEqual([stream.id]);
+  const completed = new CollaborationStore(f.file);
+  expect(f.unread(completed)).toEqual([stream.id]);
+  expect(sessionChatIndex(completed, 'agent').streamingIds).toBeUndefined();
+  completed.markSessionChatViewed('agent', f.group.id, [stream.id]);
+  expect(f.unread(new CollaborationStore(f.file))).toEqual([]);
 });
 
 it('refuses to serve a migration whose baseline could not be saved', () => {

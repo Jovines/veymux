@@ -243,8 +243,7 @@ export default function TodoWorkspace({ onOpenSidebar, leftSidebarVisible, activ
           return <section key={column} aria-label={`${columnLabel(column)}列表`} className="flex min-h-0 min-w-0 flex-col">
             {(wide || view.filter !== 'all' || view.selecting) && <h2 className="flex min-h-14 shrink-0 items-center gap-2 text-sm font-medium">{columnLabel(column)}<span className="text-xs tabular-nums text-muted-foreground">{todos.length}</span></h2>}
             <div className={`min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pb-6 ${!wide && view.filter === 'all' && !view.selecting ? 'pt-4' : ''}`}>
-              {!todos.length && <Empty title={column === 'completed' ? '还没有已完成的待办' : column === 'ignored' ? '没有已忽略的待办' : data.todos.length ? '待完成已清空' : '还没有待办'} text={column === 'completed' ? '完成的事项会放在这里。' : column === 'ignored' ? '忽略的事项会保留，可重新打开。' : '点 + 记下一件事，或让 Agent 帮你收集。'} />}
-              {TODO_CATEGORIES.map(category => {
+              {!todos.length ? <Empty title={column === 'completed' ? '还没有已完成的待办' : column === 'ignored' ? '没有已忽略的待办' : data.todos.length ? '待完成已清空' : '还没有待办'} text={column === 'completed' ? '完成的事项会放在这里。' : column === 'ignored' ? '忽略的事项会保留，可重新打开。' : '点 + 记下一件事，或让 Agent 帮你收集。'} /> : TODO_CATEGORIES.map(category => {
                 const grouped = todos.filter(todo => (todo.category ?? 'uncategorized') === category);
                 return <section key={category} aria-label={`${todoCategoryLabels[category]}待办`} className="space-y-3">
                   <h3 className="flex items-center gap-2 py-2 text-sm font-medium text-muted-foreground">{todoCategoryLabels[category]}<span className="text-xs tabular-nums">{grouped.length}</span></h3>

@@ -18,7 +18,8 @@ import { escapeShellPath } from '../../desktop/shellPath';
 import { uploadTerminalClipboardFiles, uploadTerminalClipboardImage } from '../../terminal/clipboardImage';
 import { useI18n } from '../../i18n';
 import { flushSync } from 'react-dom';
-import { Copy as CopyIcon } from 'lucide-react';
+import { ArrowDown as ArrowDownIcon, Copy as CopyIcon } from 'lucide-react';
+import { TerminalSearchBar } from './TerminalSearchBar';
 import type { Terminal, FontWeight } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
@@ -702,7 +703,12 @@ const TerminalViewportInner = React.forwardRef<TerminalController, TerminalViewp
     const viewportRef = React.useRef<HTMLElement | null>(null);
     const terminalRef = React.useRef<Terminal | null>(null);
     const geometryRef = React.useRef<TerminalGeometry | null>(null);
+    const searchAddonRef = React.useRef<SearchAddon | null>(null);
     const serializeAddonRef = React.useRef<SerializeAddon | null>(null);
+    const [terminalSearchOpen, setTerminalSearchOpen] = React.useState(false);
+    const [terminalSearchInitialQuery, setTerminalSearchInitialQuery] = React.useState('');
+    const [isScrolledUp, setIsScrolledUp] = React.useState(false);
+    const inCopyMode = useTerminalStore((state) => Boolean(sessionId && state.sessions.get(sessionId)?.inCopyMode));
     const resizePresentationRef = React.useRef<ReturnType<typeof createResizePresentation> | null>(null);
     const suppressSmoothScrollRef = React.useRef(suppressSmoothScroll);
     suppressSmoothScrollRef.current = suppressSmoothScroll;
@@ -1940,6 +1946,7 @@ const TerminalViewportInner = React.forwardRef<TerminalController, TerminalViewp
       return target instanceof HTMLElement && (
         target.closest('[data-terminal-copy-popover="true"]') !== null ||
         target.closest('[data-mobile-copy-button="true"]') !== null ||
+        target.closest('[data-terminal-overlay-ui="true"]') !== null ||
         // 选区调整 handle 也算剪贴板 UI：触摸它不能 dismiss 复制气泡，
         // 否则一拖 handle 气泡就消失、选完没法复制。
         target.closest('[data-selection-handle]') !== null
@@ -3845,7 +3852,17 @@ const TerminalViewportInner = React.forwardRef<TerminalController, TerminalViewp
           const unicode11Addon = new Unicode11Addon();
           terminal.loadAddon(unicode11Addon);
           terminal.unicode.activeVersion = unicodeVersion;
-          terminal.loadAddon(new SearchAddon({ highlightLimit: 1000 }));
+          const searchAddon = new SearchAddon({ highlightLimit: 1000 });
+          terminal.loadAddon(searchAddon);
+          searchAddonRef.current = searchAddon;
+          const updateScrolledUp = () => {
+            const buf = terminal.buffer?.active;
+            if (!buf) return;
+            const scrolled = buf.type === 'normal' && buf.baseY > 0 && (buf.baseY - buf.viewportY) >= 2;
+            setIsScrolledUp((prev) => (prev === scrolled ? prev : scrolled));
+          };
+          if (typeof terminal.onScroll === 'function') localDisposables.push(terminal.onScroll(updateScrolledUp));
+          if (typeof terminal.onWriteParsed === 'function') localDisposables.push(terminal.onWriteParsed(updateScrolledUp));
           const serializeAddon = new SerializeAddon();
           terminal.loadAddon(serializeAddon);
           serializeAddonRef.current = serializeAddon;
@@ -4682,6 +4699,51 @@ const TerminalViewportInner = React.forwardRef<TerminalController, TerminalViewp
       ]
     );
 
+    const openTerminalSearch = React.useCallback(() => {
+      const term = terminalRef.current;
+      const selected = term?.hasSelection() ? term.getSelection().trim() : '';
+      setTerminalSearchInitialQuery(selected && !selected.includes('\n') ? selected : '');
+      setTerminalSearchOpen(true);
+    }, []);
+
+    const closeTerminalSearch = React.useCallback(() => {
+      searchAddonRef.current?.clearDecorations?.();
+      terminalRef.current?.clearSelection?.();
+      setTerminalSearchOpen(false);
+      if (canFocusInput() && !enableTouchScrollRef.current) {
+        focusKeyboardInput(hiddenInputRef.current);
+      }
+    }, [canFocusInput]);
+
+    const handleJumpToBottom = React.useCallback(() => {
+      if (inCopyMode) {
+        sendTerminalSeq('q', null);
+      }
+      terminalRef.current?.scrollToBottom();
+      setIsScrolledUp(false);
+      if (canFocusInput() && !enableTouchScrollRef.current) {
+        focusKeyboardInput(hiddenInputRef.current);
+      }
+    }, [inCopyMode, sendTerminalSeq, canFocusInput]);
+
+    React.useEffect(() => {
+      if (!isActive || !isLayoutVisible) {
+        setTerminalSearchOpen(false);
+        searchAddonRef.current?.clearDecorations?.();
+      }
+    }, [isActive, isLayoutVisible]);
+
+    React.useEffect(() => {
+      if (!sessionId || !isActive || !isLayoutVisible) return;
+      const handler = (event: Event) => {
+        const detail = (event as CustomEvent<{ sessionId?: string }>).detail;
+        if (detail?.sessionId && detail.sessionId !== sessionId) return;
+        openTerminalSearch();
+      };
+      window.addEventListener('veymux:open-session-search', handler);
+      return () => window.removeEventListener('veymux:open-session-search', handler);
+    }, [sessionId, isActive, isLayoutVisible, openTerminalSearch]);
+
     return (
       <div
         ref={containerRef}
@@ -5158,6 +5220,24 @@ const TerminalViewportInner = React.forwardRef<TerminalController, TerminalViewp
                     // ⚠️ Mac Cmd+C 永远不发 SIGINT；Ctrl+C 走下面的 ctrl-letter 分支
                   }
 
+                  // ---- App-level command palette & sidebar shortcuts pass-through ----
+                  if ((cmd || ctrl) && shift && !alt && (key === 'k' || key === 'K' || key === 'p' || key === 'P' || key === 'e' || key === 'E')) {
+                    return;
+                  }
+                  if ((cmd || ctrl) && shift && !alt && (key === '?' || event.code === 'Slash')) {
+                    return;
+                  }
+                  if (cmd && !ctrl && !alt && !shift && (key === 'p' || key === 'P' || key === '/' || event.code === 'Slash')) {
+                    return;
+                  }
+
+                  // ---- Cmd/Ctrl + F：终端内搜索 ----
+                  if ((cmd || ctrl) && !alt && !shift && (key === 'f' || key === 'F')) {
+                    event.preventDefault();
+                    openTerminalSearch();
+                    return;
+                  }
+
                   // ---- Cmd/Ctrl + K：清空可视屏幕 ----
                   if ((cmd || ctrl) && !alt && !shift && (key === 'k' || key === 'K')) {
                     event.preventDefault();
@@ -5447,6 +5527,35 @@ const TerminalViewportInner = React.forwardRef<TerminalController, TerminalViewp
               })()}
             </div>
           </>
+        )}
+        <TerminalSearchBar
+          open={terminalSearchOpen}
+          searchAddon={searchAddonRef.current}
+          initialQuery={terminalSearchInitialQuery}
+          isLightTheme={theme?.background?.toUpperCase() === '#FFFCF0'}
+          onClose={closeTerminalSearch}
+        />
+        {(isScrolledUp || inCopyMode) && (
+          <button
+            type="button"
+            data-terminal-jump-bottom="true"
+            data-terminal-overlay-ui="true"
+            data-sidebar-gesture-ignore
+            onPointerDown={(event) => {
+              suppressMobileTapFocus();
+              event.stopPropagation();
+            }}
+            onClick={(event) => {
+              event.stopPropagation();
+              handleJumpToBottom();
+            }}
+            aria-label={inCopyMode ? t('terminalSearch.exitCopyMode') : t('terminalSearch.jumpToBottom')}
+            title={inCopyMode ? t('terminalSearch.exitCopyMode') : t('terminalSearch.jumpToBottom')}
+            className="absolute bottom-3 right-3 z-30 inline-flex h-7 items-center gap-1 rounded-full border border-border/70 bg-surface/95 px-2.5 text-[11px] font-medium text-foreground shadow-[0_6px_20px_var(--app-shadow-soft)] backdrop-blur-md transition hover:bg-surface-2 active:scale-95"
+          >
+            <ArrowDownIcon size={12} className="shrink-0 text-primary" />
+            <span>{t('terminalSearch.jumpToBottom')}</span>
+          </button>
         )}
       </div>
     );

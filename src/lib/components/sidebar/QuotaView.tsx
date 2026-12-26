@@ -176,10 +176,10 @@ export function QuotaView({ isOpen, onClose }: QuotaViewProps): React.ReactEleme
     <>
       <button type="button" className="fixed inset-0 z-modal-backdrop bg-[var(--app-backdrop)] backdrop-blur-sm cursor-default" onClick={onClose} />
       <div
-        className="fixed inset-x-3 z-modal-panel mx-auto flex max-w-lg flex-col overflow-hidden rounded-2xl bg-surface border border-border/15 shadow-[0_28px_70px_var(--app-shadow-strong),0_14px_32px_var(--app-shadow-soft)]"
+        className="fixed inset-x-3 z-modal-panel mx-auto flex max-w-lg flex-col overflow-hidden rounded-2xl bg-surface border border-border/15 shadow-[0_28px_70px_var(--app-shadow-strong),0_14px_32px_var(--app-shadow-soft)] sm:top-[12%]"
         style={{
           top: 'max(1.5rem, env(safe-area-inset-top, 0px))',
-          bottom: 'max(1.5rem, env(safe-area-inset-bottom, 0px))',
+          maxHeight: 'calc(100dvh - max(3rem, env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px)))',
         }}
       >
         <div className="flex shrink-0 items-center justify-between border-b border-border/15 px-3 py-2.5 sm:px-6 sm:py-3">

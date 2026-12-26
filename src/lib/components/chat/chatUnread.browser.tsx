@@ -330,3 +330,47 @@ it.each([1280, 390])('loads a notified reply without waiting for the polling int
   useTerminalStore.getState().setSessionChatIndex(id, { conversationId: 'conversation', messageIds: messages.map(message => message.id), viewedMessageIds: ['reply-1'] });
   await expect.poll(() => document.querySelector('[data-chat-message="reply-2"]')?.textContent, { timeout: 900, interval: 25 }).toContain(next.content);
 });
+
+it.each([1280, 390])('renders interleaved Agent-to-Agent peer messages with collapse/expand and peer session jump at width %i', async width => {
+  const longPeerBody = Array.from({ length: 10 }, (_, i) => `第 ${i + 1} 项核对结论：整理了多组候选方案与时间顺序，供对方 Agent 直接参考。`).join('\n\n');
+  const messages: ChatMessage[] = [
+    { id: 'u1', role: 'user', content: '请和另一位助手核对一下两边的素材结构', createdAt: 1000, sequence: 1, status: 'delivered' },
+    {
+      id: 'p1', role: 'peer', content: longPeerBody, createdAt: 2000, sequence: 2, status: 'delivered',
+      peer: { direction: 'outgoing', sessionId: 'peer-session-b', name: '项目 B 助手', agentSlug: 'antigravity', direct: true, available: true },
+    },
+    { id: 'a1', role: 'assistant', content: '已经把当前进度同步给了对方助手，正在等对方回传补充信息。', createdAt: 3000, sequence: 3, status: 'stored', replyTo: 'u1' },
+    {
+      id: 'p2', role: 'peer', content: '收到，已经把最新索引清单发过来了，可以直接按时间线合并。', createdAt: 4000, sequence: 4, status: 'delivered',
+      peer: { direction: 'incoming', sessionId: 'peer-session-b', name: '项目 B 助手', agentSlug: 'antigravity', direct: true, available: true },
+    },
+  ];
+  const f = await mount(width, messages, ['a1']);
+  await expect.element(page.getByText('已经把最新索引清单发过来了，可以直接按时间线合并。')).toBeVisible();
+  expect(f.requests.some(query => query.includes('peerCollab=1'))).toBe(true);
+  expect(attention().unreadIds).toEqual([]);
+
+  // Long peer message starts collapsed; short peer message has no toggle.
+  const longCard = document.querySelector<HTMLElement>('[data-chat-message="p1"]')!;
+  const shortCard = document.querySelector<HTMLElement>('[data-chat-message="p2"]')!;
+  expect(longCard.querySelector('[data-chat-peer-collapsed]')).not.toBeNull();
+  expect(shortCard.querySelector('[data-chat-peer-toggle]')).toBeNull();
+  await page.screenshot({ path: `/tmp/veymux-chat-peer-collab-${width}.png` });
+
+  // Expanding and collapsing works cleanly.
+  await page.getByRole('button', { name: '展开全文' }).click();
+  expect(longCard.querySelector('[data-chat-peer-collapsed]')).toBeNull();
+  await page.getByRole('button', { name: '收起' }).click();
+  expect(longCard.querySelector('[data-chat-peer-collapsed]')).not.toBeNull();
+
+  // Clicking the peer badge dispatches switch-terminal-session to jump directly to that session.
+  const jumped: string[] = [];
+  const onSwitch = (event: Event) => jumped.push((event as CustomEvent<string>).detail);
+  window.addEventListener('switch-terminal-session', onSwitch);
+  try {
+    longCard.querySelector<HTMLButtonElement>('[data-chat-peer-jump="peer-session-b"]')!.click();
+    expect(jumped).toEqual(['peer-session-b']);
+  } finally {
+    window.removeEventListener('switch-terminal-session', onSwitch);
+  }
+});

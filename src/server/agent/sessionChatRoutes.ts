@@ -5,13 +5,13 @@ import { encryptedRequestSubject, hasEncryptedServiceAccess, isRestrictedChatReq
 import { chatPresentation } from '../shared/chatPresentation.js';
 import { chatReplyExcerpt } from '../shared/chatReplyContext.js';
 import { CollaborationError, hasUnconfirmedTerminalWrite } from './collaborationProtocol.js';
-import { sessionChatHistory, sessionChatIndex } from './sessionChatHistory.js';
+import { sessionChatIndex, sessionChatTimeline } from './sessionChatHistory.js';
 import { chatDelivery } from '../shared/chatDelivery.js';
 /** Clients authorized to view this Session share its durable chat history.
  * Per-device delivery addresses remain stable for retries and explicit replies. */
 export function sessionChatRoutes(options: {
   store: CollaborationStore;
-  resolve(id: string): { sessionId: string; agent?: { slug?: string; displayName?: string } | null } | undefined;
+  resolve(id: string): { sessionId: string; name?: string; displayName?: string; agent?: { slug?: string; displayName?: string } | null } | undefined;
   deliver(id: string): void;
   recover?: (id: string) => Promise<void>;
   canMention?: (source: string, target: string, groupId: string, req: import('express').Request) => boolean;
@@ -29,15 +29,85 @@ export function sessionChatRoutes(options: {
     const ctx = context(req);
     if (!ctx) { res.status(404).json({ error: '会话不可用，请刷新连接' }); return; }
     const fullAccess = hasEncryptedServiceAccess(req);
+    const includePeerCollab = fullAccess && req.query.peerCollab === '1';
     const agentKey = ctx.session.agent ? `${ctx.session.agent.slug}:${ctx.session.agent.displayName || ''}` : 'none';
-    const fastKey = `${options.store.version}:${ctx.session.sessionId}:${fullAccess ? '1' : '0'}:${agentKey}:${String(req.query.limit ?? '')}:${String(req.query.before ?? '')}:${String(req.query.after ?? '')}:${String(req.query.around ?? '')}:${String(req.query.replyContext ?? '')}:${String(req.query.requestId ?? '')}`;
+    const peerCache = new Map<string, ReturnType<typeof options.resolve>>();
+    const resolvePeer = (id: string) => {
+      if (!peerCache.has(id)) peerCache.set(id, options.resolve(id));
+      return peerCache.get(id);
+    };
+    const { messages: rawVisible } = sessionChatTimeline(options.store, ctx.session.sessionId, includePeerCollab);
+    const isPeerMessage = (message: CollaborationMessage) => message.fromSessionId !== null && !message.toPrincipalId;
+    const mergedToPrimary = new Map<string, string>();
+    const peerGroupMembers = new Map<string, CollaborationMessage[]>();
+    const visible: CollaborationMessage[] = [];
+    if (includePeerCollab) {
+      const fanOutPrimary = new Map<string, CollaborationMessage>();
+      for (const message of rawVisible) {
+        if (isPeerMessage(message) && message.fromSessionId === ctx.session.sessionId) {
+          if (message.fanOutIds?.length) {
+            const key = JSON.stringify([message.groupId, message.fromSessionId, message.threadId, message.createdAt, message.kind, message.replyTo ?? null, message.content]);
+            const existing = fanOutPrimary.get(key);
+            if (existing) {
+              peerGroupMembers.get(existing.id)!.push(message);
+              mergedToPrimary.set(message.id, existing.id);
+              continue;
+            }
+            fanOutPrimary.set(key, message);
+            peerGroupMembers.set(message.id, [message]);
+            visible.push(message);
+            continue;
+          }
+          const prev = visible[visible.length - 1];
+          if (prev && isPeerMessage(prev) && prev.fromSessionId === ctx.session.sessionId
+            && !prev.direct && !message.direct
+            && prev.groupId === message.groupId && prev.kind === message.kind
+            && (prev.replyTo ?? null) === (message.replyTo ?? null)
+            && prev.content === message.content
+            && Math.abs(message.createdAt - prev.createdAt) <= 15_000) {
+            const siblings = peerGroupMembers.get(prev.id) ?? [prev];
+            if (!siblings.some(sibling => sibling.toSessionId === message.toSessionId)) {
+              siblings.push(message);
+              peerGroupMembers.set(prev.id, siblings);
+              mergedToPrimary.set(message.id, prev.id);
+              continue;
+            }
+          }
+        }
+        visible.push(message);
+      }
+    } else {
+      visible.push(...rawVisible);
+    }
+    let peerKey = '';
+    if (includePeerCollab) {
+      const peerIds = new Set<string>();
+      for (const message of visible) {
+        if (!isPeerMessage(message)) continue;
+        const siblings = peerGroupMembers.get(message.id);
+        if (siblings?.length) {
+          for (const sibling of siblings) {
+            peerIds.add(sibling.toSessionId);
+            for (const fanOutId of sibling.fanOutIds ?? []) peerIds.add(fanOutId);
+          }
+        } else {
+          peerIds.add(message.fromSessionId === ctx.session.sessionId ? message.toSessionId : message.fromSessionId!);
+        }
+      }
+      if (peerIds.size) {
+        peerKey = [...peerIds].sort().map(id => {
+          const resolved = resolvePeer(id);
+          return `${id}:${resolved?.displayName || resolved?.name || ''}:${resolved?.agent?.slug || ''}:${resolved ? '1' : '0'}`;
+        }).join('|');
+      }
+    }
+    const fastKey = `${options.store.version}:${ctx.session.sessionId}:${fullAccess ? '1' : '0'}:${includePeerCollab ? '1' : '0'}:${agentKey}:${peerKey}:${String(req.query.limit ?? '')}:${String(req.query.before ?? '')}:${String(req.query.after ?? '')}:${String(req.query.around ?? '')}:${String(req.query.replyContext ?? '')}:${String(req.query.requestId ?? '')}`;
     const cachedRevision = chatRevisionCache.get(fastKey);
     if (cachedRevision && req.query.revision === cachedRevision) {
       res.setHeader('Cache-Control', 'no-store');
       res.json({ unchanged: true, revision: cachedRevision });
       return;
     }
-    const { messages: visible } = sessionChatHistory(options.store, ctx.session.sessionId);
     const paged = req.query.limit !== undefined;
     const limit = paged ? Number(req.query.limit) : 500;
     const before = req.query.before, after = req.query.after, around = req.query.around, requestId = req.query.requestId;
@@ -47,30 +117,112 @@ export function sessionChatRoutes(options: {
       || around !== undefined && (typeof around !== 'string' || around.length > 128)
       || [before, after, around].filter(value => value !== undefined).length > 1
       || requestId !== undefined && (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{16,100}$/.test(requestId)))) { res.status(400).json({ error: '对话分页参数无效' }); return; }
-    const cursor = before ?? after ?? around;
+    const rawCursor = before ?? after ?? around;
+    const cursor = typeof rawCursor === 'string' ? (mergedToPrimary.get(rawCursor) ?? rawCursor) : undefined;
     const anchor = cursor === undefined ? -1 : visible.findIndex(message => message.id === cursor);
     if (paged && cursor !== undefined && anchor < 0) { res.status(404).json({ error: '这段对话已不可用，请返回最新消息', code: 'CHAT_CURSOR_UNAVAILABLE' }); return; }
     const aroundStart = Math.max(0, anchor - (limit > 1 ? 1 : 0));
     const end = !paged || cursor === undefined ? visible.length : before !== undefined ? anchor : Math.min(visible.length, around !== undefined ? aroundStart + limit : anchor + 1 + limit);
     const start = paged && around !== undefined ? aroundStart : paged && after !== undefined ? anchor + 1 : Math.max(0, end - limit);
-    const originals = new Map(visible.filter(message => !message.toPrincipalId).map(message => [message.id, message]));
+    const originals = new Map(rawVisible.filter(message => !message.toPrincipalId).map(message => [message.id, message]));
     const replyContext = (message: CollaborationMessage) => {
       if (req.query.replyContext !== '1') return {};
-      const original = message.toPrincipalId && message.replyTo ? originals.get(message.replyTo) : undefined;
-      return original ? { replyContext: { id: original.id, text: chatReplyExcerpt(original.content), createdAt: original.createdAt } } : {};
+      const original = (message.toPrincipalId || isPeerMessage(message)) && message.replyTo ? originals.get(message.replyTo) : undefined;
+      return original ? { replyContext: { id: mergedToPrimary.get(original.id) ?? original.id, text: chatReplyExcerpt(original.content), createdAt: original.createdAt } } : {};
+    };
+    const normalizeStatus = (m: CollaborationMessage) =>
+      m.failureReason === 'DELIVERY_CANCELLED_BY_OWNER' ? 'cancelled' : m.status === 'read' ? 'delivered' : m.status;
+    const resolveTarget = (peerId: string, group: ReturnType<CollaborationStore['getGroup']>, fallbackName?: string, status?: string) => {
+      const localPeer = resolvePeer(peerId);
+      const remotePeer = group?.remoteSessions?.find(session => session.sessionId === peerId);
+      const name = localPeer?.displayName || localPeer?.name
+        || remotePeer?.name
+        || fallbackName
+        || '已关闭的会话';
+      const agentSlug = localPeer?.agent?.slug || remotePeer?.agent?.slug;
+      const agentName = localPeer?.agent?.displayName || remotePeer?.agent?.displayName;
+      const serviceLabel = remotePeer?.serviceLabel;
+      return {
+        sessionId: peerId,
+        name,
+        ...(agentSlug ? { agentSlug } : {}),
+        ...(agentName ? { agentName } : {}),
+        ...(serviceLabel ? { serviceLabel } : {}),
+        available: Boolean(localPeer),
+        ...(status ? { status } : {}),
+      };
+    };
+    const peerProjection = (message: CollaborationMessage) => {
+      const outgoing = message.fromSessionId === ctx.session.sessionId;
+      const group = message.direct ? null : options.store.getGroup(message.groupId);
+      const siblings = outgoing ? peerGroupMembers.get(message.id) : undefined;
+      if (outgoing && siblings && siblings.length > 1) {
+        const seen = new Set<string>();
+        const targets = [];
+        for (const sibling of siblings) {
+          if (seen.has(sibling.toSessionId)) continue;
+          seen.add(sibling.toSessionId);
+          targets.push(resolveTarget(sibling.toSessionId, group, undefined, normalizeStatus(sibling)));
+        }
+        const first = targets[0];
+        return {
+          direction: 'outgoing' as const,
+          ...first,
+          targets,
+          ...(group && !message.direct ? { groupName: group.name } : {}),
+          direct: message.direct === true,
+          kind: message.kind,
+        };
+      }
+      const peerId = outgoing ? message.toSessionId : message.fromSessionId!;
+      const target = resolveTarget(peerId, group, !outgoing && message.direct ? message.directSourceName : undefined);
+      return {
+        direction: outgoing ? 'outgoing' as const : 'incoming' as const,
+        ...target,
+        ...(group && !message.direct ? { groupName: group.name } : {}),
+        direct: message.direct === true,
+        kind: message.kind,
+      };
+    };
+    const aggregatePeerStatus = (message: CollaborationMessage) => {
+      const siblings = peerGroupMembers.get(message.id);
+      if (!siblings || siblings.length <= 1) return normalizeStatus(message);
+      const statuses = siblings.map(normalizeStatus);
+      if (statuses.some(status => status === 'pending')) return 'pending';
+      if (statuses.every(status => status === 'failed' || status === 'expired')) return 'failed';
+      if (statuses.every(status => status === 'cancelled')) return 'cancelled';
+      if (statuses.some(status => status === 'failed' || status === 'expired')) return 'partial_failed';
+      return 'delivered';
     };
     const head = options.store.inbox(ctx.session.sessionId, { pendingOnly: true, limit: 1 })[0];
     const blocker = head ? { messageId: head.id, diagnostic: options.store.diagnostic(head.id) } : undefined;
-    const project = (m: CollaborationMessage) => ({ id: m.id, role: m.toPrincipalId ? 'assistant' : 'user', ...(m.toPrincipalId ? chatPresentation(m.content, m.metadata) : { content: m.content, delivery: chatDelivery(m.status, options.store.diagnostic(m.id), ctx.session.sessionId, hasEncryptedServiceAccess(req), head?.id !== m.id ? blocker : undefined) }), ...(m.uiState ? { uiState: m.uiState } : {}), createdAt: m.createdAt, status: m.failureReason === 'DELIVERY_CANCELLED_BY_OWNER' ? 'cancelled' : m.status === 'read' ? 'delivered' : m.status, replyTo: m.replyTo, ...replyContext(m), requestId: m.idempotencyKey, responseKind: m.responseKind, ...(paged ? { sequence: m.sequence } : {}) });
+    const project = (m: CollaborationMessage) => {
+      const status = isPeerMessage(m) ? aggregatePeerStatus(m) : normalizeStatus(m);
+      if (isPeerMessage(m)) {
+        return {
+          id: m.id,
+          role: 'peer' as const,
+          content: m.content,
+          createdAt: m.createdAt,
+          status,
+          replyTo: m.replyTo ? (mergedToPrimary.get(m.replyTo) ?? m.replyTo) : m.replyTo,
+          ...replyContext(m),
+          responseKind: m.responseKind,
+          peer: peerProjection(m),
+          ...(paged ? { sequence: m.sequence } : {}),
+        };
+      }
+      return { id: m.id, role: m.toPrincipalId ? 'assistant' : 'user', ...(m.toPrincipalId ? chatPresentation(m.content, m.metadata) : { content: m.content, delivery: chatDelivery(m.status, options.store.diagnostic(m.id), ctx.session.sessionId, hasEncryptedServiceAccess(req), head?.id !== m.id ? blocker : undefined) }), ...(m.uiState ? { uiState: m.uiState } : {}), createdAt: m.createdAt, status, replyTo: m.replyTo, ...replyContext(m), requestId: m.idempotencyKey, responseKind: m.responseKind, ...(paged ? { sequence: m.sequence } : {}) };
+    };
     const messages = visible.slice(start, end).map(project);
     // Refresh only the small tail already displayed, including delivery and
     // form revisions, while fetching subsequent replies contiguously.
     const updates = paged && after !== undefined ? visible.slice(Math.max(0, anchor + 1 - limit), anchor + 1).map(project) : undefined;
     const page = paged ? { hasOlder: start > 0, hasNewer: end < visible.length, mode: before !== undefined ? 'before' : after !== undefined ? 'after' : around !== undefined ? 'around' : 'latest' } : undefined;
     let lastRequest: CollaborationMessage | undefined;
-    for (let index = visible.length - 1; index >= 0; index--) if (!visible[index].toPrincipalId) { lastRequest = visible[index]; break; }
+    for (let index = visible.length - 1; index >= 0; index--) if (!visible[index].toPrincipalId && visible[index].fromSessionId === null) { lastRequest = visible[index]; break; }
     const replyPending = !!lastRequest && !['failed', 'expired'].includes(lastRequest.status) && !visible.some(message => message.toPrincipalId && message.replyTo === lastRequest!.id && !chatPresentation(message.content, message.metadata).ui?.streaming && !['ack', 'progress'].includes(message.responseKind || ''));
-    const confirmedRequestId = paged && typeof requestId === 'string' && visible.some(message => !message.toPrincipalId && message.idempotencyKey === requestId) ? requestId : undefined;
+    const confirmedRequestId = paged && typeof requestId === 'string' && visible.some(message => !message.toPrincipalId && message.fromSessionId === null && message.idempotencyKey === requestId) ? requestId : undefined;
     const payload = { chatIndex: sessionChatIndex(options.store, ctx.session.sessionId), messages, ...(updates ? { updates } : {}), ...(page ? { page, replyPending, ...(confirmedRequestId ? { confirmedRequestId } : {}) } : {}), agentAvailable: !!ctx.session.agent, agent: ctx.session.agent ? { slug: ctx.session.agent.slug, displayName: ctx.session.agent.displayName || ctx.session.agent.slug } : null };
     const revision = createHash('sha256').update(JSON.stringify(payload)).digest('base64url');
     if (chatRevisionCache.size >= 256) chatRevisionCache.clear();

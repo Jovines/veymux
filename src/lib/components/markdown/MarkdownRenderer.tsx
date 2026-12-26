@@ -12,7 +12,8 @@ import { createPortal } from 'react-dom';
 import { useGesture } from '@use-gesture/react';
 import { Swiper, SwiperSlide } from 'swiper/react';
 import type { Swiper as SwiperInstance } from 'swiper';
-import { X as RiCloseLine, ArrowLeft as RiArrowLeft, ArrowRight as RiArrowRight, Download as RiDownload, ListTree as RiListTree } from 'lucide-react';
+import { writeClipboardText } from '../../utils/clipboard';
+import { X as RiCloseLine, ArrowLeft as RiArrowLeft, ArrowRight as RiArrowRight, Download as RiDownload, ListTree as RiListTree, Copy as RiCopy, Check as RiCheck } from 'lucide-react';
 import { useSidebarStore } from '../../stores/useSidebarStore';
 import { buildVideoPreviewUrl, isPreviewableImagePath, isPreviewableVideoPath } from '../../terminal/api';
 import { useI18n } from '../../i18n';
@@ -1912,8 +1913,15 @@ function MarkdownMermaidBlock({
 }
 
 function MarkdownCodeBlock({ code, lang, blockKey, codeStartLine, lineRange }: MarkdownCodeBlockProps) {
+  const { t } = useI18n();
   const language = normalizeMarkdownFenceLanguage(lang);
   const [highlighted, setHighlighted] = useState<ReactNode[][] | null>(null);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+  }, []);
 
   useEffect(() => {
     setHighlighted(null);
@@ -1925,12 +1933,54 @@ function MarkdownCodeBlock({ code, lang, blockKey, codeStartLine, lineRange }: M
     return () => controller.abort();
   }, [blockKey, code, language]);
 
+  const handleCopyCode = async () => {
+    const ok = await writeClipboardText(code);
+    if (!ok) return;
+    setCopied(true);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopied(false), 1800);
+  };
+
   const perLine: ReactNode[][] = highlighted ?? (code || ' ').split('\n').map((line) => [line || ' ']);
 
+  const copyButton = (
+    <button
+      type="button"
+      data-markdown-copy-code="true"
+      onPointerDown={(event) => event.stopPropagation()}
+      onMouseDown={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation();
+        void handleCopyCode();
+      }}
+      aria-label={copied ? t('chatTools.copied') : t('chatTools.copyCode')}
+      title={copied ? t('chatTools.copied') : t('chatTools.copyCode')}
+      className={`inline-flex h-6 shrink-0 items-center justify-center gap-1 rounded-md px-1.5 text-[10px] font-medium transition active:scale-95 ${
+        copied
+          ? 'text-primary'
+          : lang
+            ? 'text-muted-foreground hover:bg-surface-elevated/60 hover:text-foreground'
+            : 'bg-surface/85 text-muted-foreground backdrop-blur-sm hover:bg-surface-2 hover:text-foreground'
+      }`}
+    >
+      {copied ? <RiCheck size={12} /> : <RiCopy size={12} />}
+      {copied && <span>{t('chatTools.copied')}</span>}
+    </button>
+  );
+
   return (
-    <div className="overflow-hidden rounded-lg border border-border/20 bg-surface shadow-sm">
-      {lang && <div className="border-b border-border/15 bg-surface-2 px-3 py-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">{lang}</div>}
-      <pre data-markdown-native-scroll tabIndex={0} className={`${FILE_PREVIEW_HORIZONTAL_SCROLL_CLASS} veymux-code max-w-full overflow-auto p-3 text-[11px] leading-relaxed text-foreground`}><code>{perLine.map((lineNodes, lineIndex) => {
+    <div className="relative overflow-hidden rounded-lg border border-border/20 bg-surface shadow-sm">
+      {lang ? (
+        <div className="flex items-center justify-between gap-2 border-b border-border/15 bg-surface-2 px-3 py-1">
+          <span className="min-w-0 truncate text-[10px] uppercase tracking-wide text-muted-foreground">{lang}</span>
+          {copyButton}
+        </div>
+      ) : (
+        <div className="absolute right-1.5 top-1.5 z-10">
+          {copyButton}
+        </div>
+      )}
+      <pre data-markdown-native-scroll tabIndex={0} className={`${FILE_PREVIEW_HORIZONTAL_SCROLL_CLASS} veymux-code max-w-full overflow-auto p-3 text-[11px] leading-relaxed text-foreground ${lang ? '' : 'pr-9'}`}><code>{perLine.map((lineNodes, lineIndex) => {
         const lineNo = codeStartLine != null ? codeStartLine + lineIndex : null;
         const selected = Boolean(lineRange && lineNo != null && lineNo >= lineRange.start && lineNo <= lineRange.end);
         return (

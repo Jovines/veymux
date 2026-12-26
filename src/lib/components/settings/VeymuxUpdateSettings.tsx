@@ -34,10 +34,12 @@ export function VeymuxUpdateSettings({
   onCheckDesktop,
   onInstallDesktop,
 }: VeymuxUpdateSettingsProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const status = state?.status ?? 'idle';
   const busy = pending || Boolean(updateContext?.busy) || status === 'checking' || status === 'installing' || status === 'restarting';
   const ready = updateContext ? updateContext.available : status === 'ready' && Boolean(state?.latestVersion);
+  const rawServiceError = status === 'error' && state?.error ? state.error.trim() : '';
+  const hasLongServiceError = rawServiceError.length > 90 || rawServiceError.includes('\n');
   const statusText = status === 'checking'
     ? t('settings.updateChecking')
     : status === 'installing'
@@ -49,7 +51,7 @@ export function VeymuxUpdateSettings({
           : status === 'current'
             ? t('settings.updateCurrent')
             : status === 'error'
-              ? (state?.error || t('sidebar.updateFailed'))
+              ? (hasLongServiceError ? t('sidebar.updateFailed') : (rawServiceError || t('sidebar.updateFailed')))
               : t('settings.updateHint');
   const desktopVersion = desktopState?.currentVersion || desktopSnapshot?.appVersion;
   const desktopStatus = desktopState?.status ?? 'idle';
@@ -96,6 +98,16 @@ export function VeymuxUpdateSettings({
               <div className="mt-0.5 text-[10px] leading-snug text-muted-foreground" role="status">
                 {updateProgress || updateContext?.notice || statusText}
               </div>
+              {hasLongServiceError && !updateProgress && !updateContext?.notice && (
+                <details className="mt-1 text-[10px] text-muted-foreground">
+                  <summary className="cursor-pointer select-none text-muted-foreground/80 hover:text-foreground">
+                    {locale === 'zh' ? '查看详情' : 'Details'}
+                  </summary>
+                  <pre className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-md bg-surface px-2 py-1.5 font-mono text-[10px] leading-relaxed text-muted-foreground">
+                    {rawServiceError}
+                  </pre>
+                </details>
+              )}
             </div>
           </div>
           {ready ? (

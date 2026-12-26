@@ -29,7 +29,7 @@ function start(id: string, revision?: string, warming = false, query: ChatHistor
   const controller = new AbortController();
   const entry: Request = { queryKey, client: currentSecureClient(), controller, warm: false, consumed: false, promise: undefined! };
   const pageSize = query.before || query.after || query.around ? CHAT_HISTORY_PAGE_SIZE : CHAT_HISTORY_INITIAL_PAGE_SIZE;
-  const params = new URLSearchParams({ limit: String(pageSize), replyContext: '1', ...query, ...(revision ? { revision } : {}) });
+  const params = new URLSearchParams({ limit: String(pageSize), replyContext: '1', peerCollab: '1', ...query, ...(revision ? { revision } : {}) });
   const url = `/api/terminal/${encodeURIComponent(id)}/chat?${params}`;
   entry.promise = (async () => {
     const response = await fetch(url, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) });

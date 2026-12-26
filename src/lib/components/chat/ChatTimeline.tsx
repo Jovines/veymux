@@ -15,6 +15,7 @@ import { ChatQuotePreview } from './ChatQuotePreview';
 import { TerminalPeekTrigger } from './SessionTerminalPeek';
 import { chatReplyExcerpt } from '../../../server/shared/chatReplyContext';
 import { ChatTime } from './ChatTime';
+import { ChatPeerMessage } from './ChatPeerMessage';
 export { chatTime } from './ChatTime';
 const builtInIcons = new Set(['amp', 'antigravity', 'claude', 'codex', 'copilot', 'cursor', 'droid', 'gemini', 'goose', 'grok', 'kimi', 'opencode']);
 export function ChatAgentLabel({ name, slug, waiting = false }: { name: string; slug?: string; waiting?: boolean }) {
@@ -53,7 +54,7 @@ export function ChatUserMessage({ content, createdAt, status, messageId, actions
 function ChatReplyTarget({ message, original, onJump, loading }: { message: ChatMessage; original?: ChatMessage; onJump?: (target: string, reply: string) => void; loading?: boolean }) {
   if (!message.replyTo) return null;
   const context = message.replyContext?.id === message.replyTo ? message.replyContext
-    : original?.role === 'user' ? { id: original.id, text: chatReplyExcerpt(original.content), createdAt: original.createdAt } : null;
+    : (original?.role === 'user' || original?.role === 'peer') ? { id: original.id, text: chatReplyExcerpt(original.content), createdAt: original.createdAt } : null;
   if (!context) return null;
   const className = 'mb-1 flex min-w-0 items-center gap-1.5 text-left text-[11px] leading-5 text-muted-foreground/70';
   const label = <>{loading ? <LoadingSpinner size={12} className="shrink-0" /> : <CornerUpLeft size={12} aria-hidden="true" className="shrink-0 opacity-70" />}<span className="shrink-0">回复 <ChatTime at={context.createdAt} /></span><span aria-hidden="true">·</span><span className="min-w-0 truncate">{context.text}</span></>;
@@ -83,10 +84,10 @@ export const ChatTimeline = memo(function ChatTimeline({ messages, agentName, ag
     void loadChatRichContent().then(() => { if (active) rendererReady(value => value + 1); }, () => { if (active) setRendererFailed(true); });
     return () => { active = false; };
   }, [needsRenderer, RichContent, rendererAttempt]);
-  const originals = useMemo(() => new Map(messages.filter(message => message.role === 'user').map(message => [message.id, message])), [messages]);
+  const originals = useMemo(() => new Map(messages.filter(message => message.role === 'user' || message.role === 'peer').map(message => [message.id, message])), [messages]);
   const groupKeys = useRef(new Map<string, string>());
   const turns = useMemo(() => chatTurns(messages).map(turn => {
-    if (turn.role === 'user') return turn;
+    if (turn.role !== 'assistant') return turn;
     const id = turn.messages.map(message => groupKeys.current.get(message.id)).find(Boolean) || turn.id;
     for (const message of turn.messages) groupKeys.current.set(message.id, id);
     return { ...turn, id };
@@ -119,6 +120,17 @@ export const ChatTimeline = memo(function ChatTimeline({ messages, agentName, ag
     if (user) return <ChatMessageViewport key={turn.id} id={turn.id} root={scrollRoot} nearby={nearbyIds} located={locatedMessageId === turn.id}><ChatUserMessage messageId={turn.id} actionsOpen={openActions === turn.id} content={text} createdAt={last.createdAt} status={last.status === 'pending' && last.delivery?.inputCheckFailed && renderDelivery ? '' : chatSendStatus(last.status, last.delivery)} delivery={renderDelivery?.(last)}><span className="chat-message-tools">{quote(last)}
       <button type="button" className={action} aria-label="复制消息" title="复制" onClick={() => onCopy(text, turn.id)}>{copied === turn.id ? <Check size={13} /> : <Copy size={13} />}{copied === turn.id && <span className="text-[10px]">已复制</span>}</button>
     </span></ChatUserMessage></ChatMessageViewport>;
+    if (turn.role === 'peer') return <section key={turn.id} data-chat-turn="peer" aria-label="Agent 协作消息" className="w-full space-y-2">
+      {turn.messages.map((message, index) => <ChatMessageViewport key={message.id} id={message.id} root={scrollRoot} nearby={nearbyIds} located={locatedMessageId === message.id}>
+        <ChatPeerMessage
+          message={message}
+          actionsOpen={openActions === message.id}
+          located={locatedMessageId === message.id}
+          replyTarget={message.replyTo && message.replyTo !== turn.messages[index - 1]?.replyTo ? <ChatReplyTarget message={message} original={originals.get(message.replyTo)} onJump={onJumpToReply} loading={locatingReply === message.id} /> : undefined}
+          actions={<>{quote(message)}<button type="button" className={action} aria-label="复制协作消息" title="复制" onClick={() => onCopy(message.content, message.id)}>{copied === message.id ? <Check size={13} /> : <Copy size={13} />}{copied === message.id && <span className="text-[10px]">已复制</span>}</button></>}
+        />
+      </ChatMessageViewport>)}
+    </section>;
     return <article key={turn.id} data-chat-turn="assistant" className="w-full">
       <ChatAgentHeader name={agentName} slug={agentSlug} />
       <div className="chat-replies min-w-0">{turn.messages.map((message, index) => <ChatMessageViewport key={message.id} id={message.id} root={scrollRoot} nearby={nearbyIds} located={locatedMessageId === message.id} unread={unreadIds?.includes(message.id)} viewing={viewing && !message.ui?.streaming && (!message.ui || !!RichContent)} onViewed={onViewed}><div data-chat-message={message.id} data-actions-open={openActions === message.id || undefined} className="chat-reply min-w-0">

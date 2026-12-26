@@ -1,20 +1,44 @@
 import type { ChatReplyContext } from '../../../server/shared/chatReplyContext';
 import type { ChatUI, ChatUIState } from '../../../server/shared/chatPresentation';
 import type { ChatDelivery } from '../../../server/shared/chatDelivery';
+export interface ChatPeerTarget {
+  sessionId: string;
+  name: string;
+  agentSlug?: string;
+  agentName?: string;
+  serviceLabel?: string;
+  available?: boolean;
+  status?: string;
+}
+export interface ChatPeerInfo {
+  direction: 'incoming' | 'outgoing';
+  sessionId: string;
+  name: string;
+  agentSlug?: string;
+  agentName?: string;
+  serviceLabel?: string;
+  groupName?: string;
+  direct?: boolean;
+  kind?: string;
+  available?: boolean;
+  /** Multiple recipients when a group broadcast is merged into a single timeline card. */
+  targets?: ChatPeerTarget[];
+}
 export interface ChatMessage {
-  id: string; role: 'user' | 'assistant'; content: string; createdAt: number; status: string;
+  id: string; role: 'user' | 'assistant' | 'peer'; content: string; createdAt: number; status: string;
   sequence?: number;
   replyTo?: string; replyContext?: ChatReplyContext; requestId?: string; responseKind?: string;
   ui?: ChatUI; uiState?: ChatUIState;
   delivery?: ChatDelivery;
+  peer?: ChatPeerInfo;
 }
 export interface ChatTurn { id: string; role: ChatMessage['role']; messages: ChatMessage[] }
-/** Adjacent assistant updates read as one turn, with a shared author and separate message actions. */
+/** Adjacent assistant or peer updates read as one turn, with separate message actions. */
 export function chatTurns(messages: ChatMessage[]): ChatTurn[] {
   const turns: ChatTurn[] = [];
   for (const message of messages) {
     const previous = turns[turns.length - 1];
-    if (message.role === 'assistant' && previous?.role === 'assistant') previous.messages.push(message);
+    if ((message.role === 'assistant' || message.role === 'peer') && previous?.role === message.role) previous.messages.push(message);
     else turns.push({ id: message.id, role: message.role, messages: [message] });
   }
   return turns;

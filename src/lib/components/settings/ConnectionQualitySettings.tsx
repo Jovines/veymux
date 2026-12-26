@@ -1,5 +1,6 @@
 import { ConnectionQualityDetails } from './ConnectionQualityDetails';
 import React from 'react';
+import { ChevronRight } from 'lucide-react';
 import { getTerminalConnectionQuality } from '../../terminal/api';
 import type { ConnectionQuality } from '../../terminal/connectionQuality';
 import { useI18n } from '../../i18n';
@@ -32,7 +33,7 @@ export function ConnectionQualitySettings({ backendSessionId }: { backendSession
         aria-label={`${zh ? '连接质量' : 'Connection quality'}${expanded ? `: ${label}` : ''}`}>
         <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${expanded && quality && (!quality.connected || quality.waiting || (rtt != null && rtt >= 300)) ? 'bg-destructive' : 'bg-current'}`} />
         <span className="flex-1 text-left">{zh ? '连接质量' : 'Connection quality'}{expanded ? ` · ${label}` : ''}</span>
-        <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+        <ChevronRight size={14} aria-hidden="true" className={`shrink-0 transition-transform ${expanded ? 'rotate-90' : ''}`} />
       </button>
       {expanded && <div className="pb-3 text-[11px] leading-relaxed">
         {!backendSessionId && <p>{zh ? '请先打开一个终端会话，再查看连接质量。' : 'Open a terminal session to measure connection quality.'}</p>}

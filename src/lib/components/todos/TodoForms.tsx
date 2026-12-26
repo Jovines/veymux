@@ -41,13 +41,13 @@ function FormFooter({ children }: { children: ReactNode }) { return <footer clas
 export function TodoEditor({ workspace, todo, busy, onSave, onCancel }: { workspace: string; todo?: TodoItem; busy: boolean; onSave: (input: { title: string; description: string; category?: TodoCategory; sourceUrl: string }, start: boolean) => void; onCancel: () => void }) {
   const [draft, setDraft] = useTodoDraft(workspace, `todo:${todo?.id ?? 'new'}`, { title: todo?.title ?? '', description: todo?.description ?? '', category: todo?.category ?? 'uncategorized' as TodoCategory, sourceUrl: todo?.sourceUrl ?? '' });
   const submit = (start: boolean) => { if (!busy && draft.title.trim()) onSave({ ...draft, title: draft.title.trim() }, start); };
-  return <form className="flex min-h-0 flex-1 flex-col" onSubmit={e => { e.preventDefault(); submit(!todo); }}>
+  return <form className="flex min-h-0 flex-1 flex-col" onSubmit={e => { e.preventDefault(); submit(false); }}>
     <FormBody><label className={label}>要做什么<input autoFocus required maxLength={200} className={input} value={draft.title} onChange={e => setDraft({ ...draft, title: e.target.value })} placeholder="一句话描述这件事" /></label>
       <label className={label}>分类<select className={input} disabled={busy} value={draft.category ?? 'uncategorized'} onChange={e => setDraft({ ...draft, category: e.target.value as TodoCategory })}>{TODO_CATEGORIES.map(category => <option key={category} value={category}>{todoCategoryLabels[category]}</option>)}</select></label>
       <label className={label}>背景和处理要求<textarea className={`${input} min-h-44 resize-y`} maxLength={40000} value={draft.description} onChange={e => setDraft({ ...draft, description: e.target.value })} placeholder="为什么要做、参考资料、希望得到什么结果…" /></label>
       <label className={label}>来源链接（可选）<input type="url" maxLength={4096} className={input} value={draft.sourceUrl ?? ''} onChange={e => setDraft({ ...draft, sourceUrl: e.target.value })} placeholder="https://…" /></label>
     </FormBody>
-<FormFooter><button type="button" className={todoGhost} disabled={busy} onClick={onCancel}>取消</button>{!todo && <button type="button" className={todoSecondary} disabled={busy || !draft.title.trim()} onClick={() => submit(false)}><ListTodo size={16} />存入清单</button>}<button className={todoPrimary} disabled={busy || !draft.title.trim()}>{!todo && <Send size={16} />}{busy ? '正在保存…' : todo ? '保存修改' : '保存并交给会话'}</button></FormFooter>
+<FormFooter><button type="button" className={todoGhost} disabled={busy} onClick={onCancel}>取消</button>{!todo && <button type="submit" className={todoSecondary} disabled={busy || !draft.title.trim()}><ListTodo size={16} />{busy ? '正在保存…' : '存入清单'}</button>}<button type={todo ? 'submit' : 'button'} className={todoPrimary} disabled={busy || !draft.title.trim()} onClick={todo ? undefined : () => submit(true)}>{!todo && <Send size={16} />}{busy ? '正在保存…' : todo ? '保存修改' : '保存并交给会话'}</button></FormFooter>
   </form>;
 }
 export function resolveTodoConfig(config: TodoLaunchConfig, agents: AgentLauncherInfo[], preferred?: string | null, cwd?: string): TodoLaunchConfig {

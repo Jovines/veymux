@@ -24,7 +24,7 @@ export function WorkspaceRetentionSettings() {
           const value = Number(event.target.value);
           host.setRetentionLimit(value === lastStep ? Infinity : value);
         }}
-        className="h-8 min-w-0 flex-1" />
+        className="h-8 min-w-0 flex-1 accent-[var(--primary)]" />
       <output htmlFor={id} className="min-w-12 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">{label}</output>
     </div>
     <p id={`${id}-hint`} className="text-[11px] leading-relaxed text-muted-foreground">{t('settings.workspaceLimitHint')}</p>

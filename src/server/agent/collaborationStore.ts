@@ -219,6 +219,7 @@ export class CollaborationStore {
     source: CollaborationMessage[];
     count: number;
     byId: Map<string, CollaborationMessage>;
+    bySender: Map<string, CollaborationMessage[]>;
     byRecipient: Map<string, CollaborationMessage[]>;
     pendingByRecipient: Map<string, CollaborationMessage[]>;
     byGroup: Map<string, CollaborationMessage[]>;
@@ -229,12 +230,17 @@ export class CollaborationStore {
     const source = this.document.messages;
     if (this.messageIndex?.source === source && this.messageIndex.count === source.length) return this.messageIndex;
     const byId = new Map<string, CollaborationMessage>();
+    const bySender = new Map<string, CollaborationMessage[]>();
     const byRecipient = new Map<string, CollaborationMessage[]>();
     const pendingByRecipient = new Map<string, CollaborationMessage[]>();
     const byGroup = new Map<string, CollaborationMessage[]>();
     const pending: CollaborationMessage[] = [];
     for (const message of source) {
       byId.set(message.id, message);
+      if (message.fromSessionId) {
+        const sent = bySender.get(message.fromSessionId);
+        if (sent) sent.push(message); else bySender.set(message.fromSessionId, [message]);
+      }
       for (const [map, key] of [[byRecipient, message.toSessionId], [byGroup, message.groupId]] as const) {
         const entries = map.get(key);
         if (entries) entries.push(message); else map.set(key, [message]);
@@ -245,7 +251,29 @@ export class CollaborationStore {
         if (entries) entries.push(message); else pendingByRecipient.set(message.toSessionId, [message]);
       }
     }
-    return this.messageIndex = { source, count: source.length, byId, byRecipient, pendingByRecipient, byGroup, pending };
+    return this.messageIndex = { source, count: source.length, byId, bySender, byRecipient, pendingByRecipient, byGroup, pending };
+  }
+
+  /** Session-to-session collaboration messages (direct or active group) sent by or to this session. */
+  sessionPeerMessages(sessionId: string): CollaborationMessage[] {
+    this.expire();
+    const index = this.indexedMessages();
+    const seen = new Set<string>();
+    const result: CollaborationMessage[] = [];
+    for (const list of [index.bySender.get(sessionId), index.byRecipient.get(sessionId)]) {
+      if (!list) continue;
+      for (const message of list) {
+        if (seen.has(message.id) || !message.fromSessionId || message.toPrincipalId) continue;
+        if (!message.direct) {
+          const group = this.getGroup(message.groupId);
+          if (!group || group.deleted || group.sessionChatSessionId) continue;
+        }
+        seen.add(message.id);
+        result.push(message);
+      }
+    }
+    result.sort((a, b) => (a.sequence ?? a.createdAt) - (b.sequence ?? b.createdAt) || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    return result;
   }
 
   /** Read only one group's history; polling must not materialize every group's diagnostics. */

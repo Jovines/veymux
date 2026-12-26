@@ -7,6 +7,7 @@ import { Swiper, SwiperSlide } from 'swiper/react';
 import type { Swiper as SwiperInstance } from 'swiper';
 import 'swiper/css';
 import '../../../index.css';
+import '../sidebar/sidebarSelection.css';
 import { SessionChatView } from './SessionChatView';
 import { FreeSplitLayout } from '../FreeSplitLayout';
 import { SESSION_NO_SWIPE, SESSION_SWIPER_FOCUSABLE_ELEMENTS } from './sessionSwipe';
@@ -110,6 +111,7 @@ it('scrolls code horizontally without switching the Session', async () => {
   await mount([{ id: 'code', role: 'assistant', content: `\`\`\`text\n${'long_code_line_'.repeat(40)}\n\`\`\``, createdAt: 1, status: 'stored' }]);
   await expect.element(page.getByRole('code')).toBeVisible();
   const pre = document.querySelector('pre')!;
+  expect(getComputedStyle(pre).touchAction).toContain('pan-x');
   expect(pre.scrollWidth).toBeGreaterThan(pre.clientWidth);
   await commands.touchDrag('[data-session-chat] pre', -200, 1);
   await expect.poll(() => pre.scrollLeft).toBeGreaterThan(0);

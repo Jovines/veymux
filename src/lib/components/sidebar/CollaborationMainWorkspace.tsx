@@ -1,6 +1,7 @@
 import { SidebarVisibilityButton } from './SidebarVisibilityButton';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Workflow } from 'lucide-react';
+import { ArrowLeft, Workflow } from 'lucide-react';
+import { useI18n } from '../../i18n';
 import { useAppFeedback } from '../ui/AppFeedback';
 import { CollaborationTab, openCollaborationSession } from './AgentOperationsPanel';
 import { collaborationPanelClientId, openCollaborationMessagesPanel } from '../../collaboration/panelPreferences';
@@ -14,6 +15,7 @@ import { getAgentLaunchers, getSettings, listCollaborationGroups, subscribeColla
 export default function CollaborationMainWorkspace({ groupId, activeSessionId, onOpenSidebar, leftSidebarVisible = false, onToggleRightSidebar, rightSidebarOpen = false, defaultSessionMode }: {
   leftSidebarVisible?: boolean; onToggleRightSidebar?: () => void; rightSidebarOpen?: boolean; groupId: string; activeSessionId: string | null; onOpenSidebar: () => void; defaultSessionMode: 'shell' | 'tmux';
 }) {
+  const { t } = useI18n();
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => { title.current?.focus(); }, []);
   const [directory, setDirectory] = useState<CollaborationGroupsResponse | null>(null);
@@ -56,6 +58,14 @@ export default function CollaborationMainWorkspace({ groupId, activeSessionId, o
       {!leftSidebarVisible && <SidebarVisibilityButton side="left" expanded={leftSidebarVisible} className="min-h-11 min-w-11" onClick={onOpenSidebar} />}
       <Workflow size={18} className="hidden shrink-0 text-primary sm:block" />
       <div className="min-w-0 flex-1"><h2 ref={title} tabIndex={-1} className="truncate text-base font-semibold outline-none">{group?.name ?? '协作工作区'}</h2><p className="text-[11px] text-muted-foreground">{group ? `${group.sessionIds.length} 位成员` : '正在连接工作组'}</p></div>
+      <button
+        type="button"
+        onClick={() => useCollaborationNavigation.getState().terminal()}
+        className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg border border-border/50 bg-surface-2 px-2.5 text-xs font-medium text-foreground transition hover:bg-surface-elevated active:scale-95"
+      >
+        <ArrowLeft size={14} />
+        <span>{t('sidebarFilter.backToSessions')}</span>
+      </button>
       {onToggleRightSidebar && !rightSidebarOpen && <SidebarVisibilityButton side="right" expanded={rightSidebarOpen} className="min-h-11 min-w-11" onClick={onToggleRightSidebar} />}
     </header>
     <div className="flex min-h-0 flex-1 flex-col px-4 py-2 sm:px-6">

@@ -31,6 +31,8 @@ import { SessionViewActions } from './lib/components/chat/SessionViewActions';
 import { TODO_GUIDANCE } from './lib/todos/guidance';
 import { insertSessionDraft } from './lib/terminal/insertSessionDraft';
 import { SessionModeSwitch } from './lib/components/chat/SessionModeSwitch';
+import { initializeSessionViewMode, readSessionViewMode } from './lib/components/chat/sessionViewMode';
+import { CommandPalette, type CommandPaletteMode } from './lib/components/CommandPalette';
 import { SessionTabStrip } from './lib/components/SessionTabStrip';
 import { SessionCurrentTitle } from './lib/components/SessionCurrentTitle';
 import { Switch } from './lib/components/ui/Switch';
@@ -62,6 +64,7 @@ import {
   Type as RiFontSize,
   Workflow as RiWorkflowLine,
   ListTodo as RiListTodoLine,
+  Search as RiSearchLine,
 } from 'lucide-react';
 import { Droppable, Draggable, type DragStart, type DragUpdate, type DropResult, type DraggableProvidedDragHandleProps } from '@hello-pangea/dnd';
 import { useTerminalSettings } from './lib/hooks/useTerminalSettings';
@@ -1789,19 +1792,49 @@ function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, [closeHistoryOverlayDirect, showMainBackGuardHint, isIOS]);
 
+  const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false);
+  const [commandPaletteMode, setCommandPaletteMode] = React.useState<CommandPaletteMode>('commands');
+
   // Desktop keyboard shortcuts
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key === 'b' && !e.shiftKey) {
+      const lowerKey = e.key.toLowerCase();
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      const inTerminal = Boolean(target?.closest('.terminal-viewport-container'));
+      const openPaletteCombo =
+        (mod && e.shiftKey && !e.altKey && lowerKey === 'k')
+        || (e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && lowerKey === 'p')
+        || (!inTerminal && mod && !e.shiftKey && !e.altKey && (lowerKey === 'p' || lowerKey === 'k'));
+      if (openPaletteCombo) {
+        if (isKeyboardLayerOpen() && !commandPaletteOpen) return;
+        e.preventDefault();
+        setCommandPaletteMode('commands');
+        setCommandPaletteOpen((open) => !open);
+        return;
+      }
+      const openShortcutsCombo =
+        (mod && e.shiftKey && !e.altKey && (e.key === '?' || e.code === 'Slash'))
+        || (e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === '/' || e.code === 'Slash'))
+        || (!inTerminal && mod && !e.shiftKey && !e.altKey && (e.key === '/' || e.code === 'Slash'));
+      if (openShortcutsCombo) {
+        if (isKeyboardLayerOpen() && !commandPaletteOpen) return;
+        e.preventDefault();
+        setCommandPaletteMode('shortcuts');
+        setCommandPaletteOpen((open) => (open && commandPaletteMode === 'shortcuts' ? false : true));
+        return;
+      }
+      if (isKeyboardLayerOpen()) return;
+      if (mod && lowerKey === 'b' && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         handleToggleLeftSidebar();
       }
-      if (mod && e.shiftKey && e.key === 'E') {
+      if (mod && e.shiftKey && !e.altKey && lowerKey === 'e') {
         e.preventDefault();
         handleToggleRightSidebar();
       }
-      if (mod && e.shiftKey && e.key === 'P') {
+      if (mod && e.shiftKey && !e.altKey && lowerKey === 'p') {
         e.preventDefault();
         handleOpenRightSearch();
       }
@@ -1823,7 +1856,7 @@ function App() {
     return () => {
       document.removeEventListener('keydown', handler);
     };
-  }, [handleToggleLeftSidebar, handleToggleRightSidebar, handleOpenRightSearch]);
+  }, [commandPaletteOpen, commandPaletteMode, handleToggleLeftSidebar, handleToggleRightSidebar, handleOpenRightSearch]);
 
   const handleSaveLocalAccess = useCallback(async () => {
     setLocalAccessSaving(true);
@@ -2034,9 +2067,15 @@ function App() {
     && !isToolbarPresetsOpen
     && !isAgentRulesOpen
     && !isQuotaOpen
+    && !commandPaletteOpen
     && !tabMenuSessionId
     && !sidebarCloseChoiceSessionId;
-  const terminalFocusAvailable = terminalReferenceAvailable && !activeHistoryOverlay;
+  // When RightSidebar is pinned inline on desktop, previewing a file beside
+  // the terminal must still allow clicking back into the terminal to type.
+  const pinnedDesktopFilePreview = activeHistoryOverlay === 'right-sidebar-file-preview'
+    && sidebarRightPinned
+    && isDesktopViewport;
+  const terminalFocusAvailable = terminalReferenceAvailable && (!activeHistoryOverlay || pinnedDesktopFilePreview);
 
   const applyToolbarPresetsDoc = React.useCallback((doc: { version?: unknown; presets?: unknown; updatedAt?: unknown }) => {
     if (toolbarWriter.dirty()) return;
@@ -2127,7 +2166,9 @@ function App() {
     isNotificationsOpen,
     isToolbarPresetsOpen,
     isAgentRulesOpen,
+    isQuotaOpen,
     tabMenuSessionId,
+    renamePopupAnchor,
     closeTabMenu,
     isDrawerOpen,
     sidebarRightOpen,
@@ -3343,7 +3384,7 @@ function App() {
   const body = (
     <div className="w-full h-full flex flex-col app-chrome-bg text-foreground">
       <main className="relative min-h-0 flex-1 overflow-visible px-0 pb-0 pt-0">
-        <CollaborationWorkspaceFrame rightInset={pinnedRightSidebarInset} workspace={persistentWorkspacesOpen ? <React.Suspense fallback={<div className="p-4 text-sm text-muted-foreground">正在打开工作空间…</div>}><PersistentWorkspaces activeSessionId={activeSessionId} onOpenSidebar={handleToggleLeftSidebar} /></React.Suspense> : todoWorkspaceOpen ? <React.Suspense fallback={<div className="absolute inset-0 flex items-center justify-center bg-[var(--chrome-bg)] text-sm text-muted-foreground">正在打开待办…</div>}><TodoWorkspace activeSessionId={activeSessionId} onOpenSidebar={handleToggleLeftSidebar} leftSidebarVisible={sidebarLeftOpen || showPinnedLeft} /></React.Suspense> : mainCollaborationGroup && <React.Suspense fallback={<div className="absolute inset-0 flex items-center justify-center bg-[var(--chrome-bg)] text-sm text-muted-foreground">正在打开协作工作区…</div>}><CollaborationMainWorkspace key={mainCollaborationGroup} groupId={mainCollaborationGroup} activeSessionId={activeSessionId} defaultSessionMode={newSessionMode} onOpenSidebar={handleToggleLeftSidebar} leftSidebarVisible={sidebarLeftOpen || showPinnedLeft} onToggleRightSidebar={handleToggleRightSidebar} rightSidebarOpen={sidebarRightOpen || showPinnedRight} /></React.Suspense>}>
+        <CollaborationWorkspaceFrame rightInset={pinnedRightSidebarInset} workspace={persistentWorkspacesOpen ? <React.Suspense fallback={<div className="p-4 text-sm text-muted-foreground">正在打开工作空间…</div>}><PersistentWorkspaces activeSessionId={activeSessionId} onOpenSidebar={handleToggleLeftSidebar} leftSidebarVisible={sidebarLeftOpen || showPinnedLeft} /></React.Suspense> : todoWorkspaceOpen ? <React.Suspense fallback={<div className="absolute inset-0 flex items-center justify-center bg-[var(--chrome-bg)] text-sm text-muted-foreground">正在打开待办…</div>}><TodoWorkspace activeSessionId={activeSessionId} onOpenSidebar={handleToggleLeftSidebar} leftSidebarVisible={sidebarLeftOpen || showPinnedLeft} /></React.Suspense> : mainCollaborationGroup && <React.Suspense fallback={<div className="absolute inset-0 flex items-center justify-center bg-[var(--chrome-bg)] text-sm text-muted-foreground">正在打开协作工作区…</div>}><CollaborationMainWorkspace key={mainCollaborationGroup} groupId={mainCollaborationGroup} activeSessionId={activeSessionId} defaultSessionMode={newSessionMode} onOpenSidebar={handleToggleLeftSidebar} leftSidebarVisible={sidebarLeftOpen || showPinnedLeft} onToggleRightSidebar={handleToggleRightSidebar} rightSidebarOpen={sidebarRightOpen || showPinnedRight} /></React.Suspense>}>
           <div
             data-veymux-window-header="true"
             className={`${isDesktopViewport ? 'absolute inset-x-0 top-0 z-20' : 'relative'} shrink-0 items-center gap-1 app-chrome-bg px-1 sm:px-1.5 transition-colors duration-500 ${
@@ -3569,6 +3610,20 @@ function App() {
               )}
               {activeSessionId && <SessionModeSwitch sessionId={activeSessionId} share={false} />}
               {!showPinnedLeft && todosEnabled && <TodoNavigationButton placement="toolbar" onOpen={() => useCollaborationNavigation.getState().openTodos()} />}
+              {isDesktopViewport && (
+                <button
+                  type="button"
+                  onClick={() => { setCommandPaletteMode('commands'); setCommandPaletteOpen(true); }}
+                  aria-label={t('commandPalette.open')}
+                  title={`${t('commandPalette.open')} (${typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘P' : 'Ctrl+Shift+K'})`}
+                  className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-2 text-muted-foreground transition hover:bg-surface-2 hover:text-foreground active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <RiSearchLine size={14} />
+                  <kbd className="hidden rounded border border-border/50 bg-surface-2 px-1 py-0.5 font-mono text-[10px] leading-none text-muted-foreground lg:inline">
+                    {typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘P' : 'Ctrl⇧K'}
+                  </kbd>
+                </button>
+              )}
               {!showPinnedRight && <SidebarVisibilityButton side="right" expanded={sidebarRightOpen} onClick={handleToggleRightSidebar}
                 className="h-8 w-8" />}
             </div>
@@ -3747,7 +3802,7 @@ function App() {
                       max="32"
                       value={fontSize}
                       onChange={(e) => updateTerminalSettings({ fontSize: parseInt(e.target.value, 10) })}
-                      className="min-w-0 flex-1"
+                      className="min-w-0 flex-1 accent-[var(--primary)]"
                       aria-label={t('settings.font')}
                     />
                     <button
@@ -3984,16 +4039,19 @@ function App() {
                     </span>
                     <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
                       <span>{pwaNotificationsEnabled ? t('common.on') : t('common.off')}</span>
-                      <span>›</span>
+                      <RiChevronRightLine size={14} className="shrink-0 text-muted-foreground" />
                     </span>
                   </button>
 
-                  <button type="button" onClick={() => setIsLocalAccessOpen(true)} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl bg-surface-2 px-3 py-1.5 text-left transition hover:bg-surface-elevated">
-                    <span className="min-w-0">
-                      <span className="block text-[12px] font-medium text-foreground/90">{t('settings.localAccess')}</span>
-                      <span className="mt-0.5 block text-[10px] text-muted-foreground">{t('settings.localAccessHint')}</span>
+                  <button type="button" onClick={() => setIsLocalAccessOpen(true)} className="flex min-h-11 w-full items-center justify-between gap-2 rounded-xl bg-surface-2 px-3 py-1.5 text-left transition hover:bg-surface-elevated">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <RiLinkLine size={14} className="shrink-0 text-muted-foreground" />
+                      <span className="min-w-0">
+                        <span className="block text-[12px] font-medium text-foreground/90">{t('settings.localAccess')}</span>
+                        <span className="mt-0.5 block text-[10px] text-muted-foreground">{t('settings.localAccessHint')}</span>
+                      </span>
                     </span>
-                    <RiChevronRightLine size={16} className="shrink-0 text-muted-foreground" />
+                    <RiChevronRightLine size={14} className="shrink-0 text-muted-foreground" />
                   </button>
                   {/* Toolbar presets */}
                   <button
@@ -4002,15 +4060,13 @@ function App() {
                     className="flex min-h-11 w-full items-center justify-between gap-2 rounded-xl bg-surface-2 px-3 py-1.5 text-left text-[12px] transition hover:bg-surface-elevated"
                   >
                     <span className="flex min-w-0 items-center gap-2">
-                      <RiKeyboardLine size={14} className="text-muted-foreground" />
+                      <RiKeyboardLine size={14} className="shrink-0 text-muted-foreground" />
                       <span className="min-w-0">
                       <span className="block font-medium text-foreground">{t('settings.keyboardToolbar')}</span>
                       <span className="block text-[10px] text-muted-foreground">{t('toolbarPresets.entryHint')}</span>
                     </span>
                     </span>
-                    <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                      <span>›</span>
-                    </span>
+                    <RiChevronRightLine size={14} className="shrink-0 text-muted-foreground" />
                   </button>
 
                   {/* Agent detection */}
@@ -4020,12 +4076,12 @@ function App() {
                     className="flex min-h-11 w-full items-center justify-between gap-2 rounded-xl bg-surface-2 px-3 py-1.5 text-left text-[12px] transition hover:bg-surface-elevated"
                   >
                     <span className="flex items-center gap-2">
-                      <RiBotLine size={14} className="text-muted-foreground" />
+                      <RiBotLine size={14} className="shrink-0 text-muted-foreground" />
                       <span className="font-medium text-foreground">{t('settings.aiAgentDetection')}</span>
                     </span>
-                    <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
                       <span>hooks</span>
-                      <span>›</span>
+                      <RiChevronRightLine size={14} className="shrink-0 text-muted-foreground" />
                     </span>
                   </button>
 
@@ -4958,7 +5014,11 @@ function App() {
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px]">
                   <span className={`rounded-full px-2 py-0.5 ${pwaNotificationPermission === 'granted' ? 'bg-primary/15 text-primary' : 'bg-surface text-muted-foreground'}`}>
-                    {t('settings.notificationsPermission')}: {getVeymuxDesktopBridge() ? t('settings.notificationsPermissionSystem') : pwaNotificationPermission}
+                    {t('settings.notificationsPermission')}: {getVeymuxDesktopBridge()
+                      ? t('settings.notificationsPermissionSystem')
+                      : locale === 'zh'
+                        ? ({ default: '未请求', granted: '已允许', denied: '已拒绝', unsupported: '不支持' }[pwaNotificationPermission] ?? pwaNotificationPermission)
+                        : ({ default: 'Not asked', granted: 'Allowed', denied: 'Denied', unsupported: 'Unsupported' }[pwaNotificationPermission] ?? pwaNotificationPermission)}
                   </span>
                   <button
                     type="button"
@@ -5008,9 +5068,11 @@ function App() {
                         className={`min-w-0 rounded-lg px-2 py-2 text-left transition ${
                           selected && pwaNotificationsEnabled
                             ? 'bg-primary/15 text-primary'
-                            : pwaNotificationsEnabled
-                              ? 'text-muted-foreground hover:bg-surface-elevated hover:text-foreground'
-                              : 'cursor-not-allowed text-muted-foreground/40'
+                            : selected
+                              ? 'cursor-not-allowed bg-surface-2/80 text-muted-foreground/75 ring-1 ring-border/30'
+                              : pwaNotificationsEnabled
+                                ? 'text-muted-foreground hover:bg-surface-elevated hover:text-foreground'
+                                : 'cursor-not-allowed text-muted-foreground/40'
                         }`}
                         title={hint}
                       >
@@ -5066,9 +5128,6 @@ function App() {
                     </button>
                   </div>
                 </div>
-                <p className="mt-2 text-[10px] text-muted-foreground">
-                  {t('settings.notificationsFutureHint')}
-                </p>
               </div>
             </div>
           </div>
@@ -5359,6 +5418,48 @@ function App() {
           />
         </React.Suspense>
       )}
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        initialMode={commandPaletteMode}
+        activeSessionId={activeSessionId}
+        colorTheme={colorTheme}
+        workspacesEnabled={workspacesEnabled}
+        todosEnabled={todosEnabled}
+        canSearchTerminal={Boolean(activeSessionId)}
+        hasAttentionSession={attentionSessionIds.length > 0}
+        onClose={() => setCommandPaletteOpen(false)}
+        onSelectSession={(sessionId) => {
+          useCollaborationNavigation.getState().terminal();
+          window.dispatchEvent(new CustomEvent('switch-terminal-session', { detail: sessionId }));
+        }}
+        onNewSession={() => dispatchNewSession()}
+        onToggleLeftSidebar={handleToggleLeftSidebar}
+        onToggleRightSidebar={handleToggleRightSidebar}
+        onOpenRightTab={(tab) => {
+          setIsDrawerOpen(false);
+          const sidebar = useSidebarStore.getState();
+          sidebar.openRight();
+          sidebar.setRightTab(tab);
+        }}
+        onOpenWorkspaces={() => useCollaborationNavigation.getState().openWorkspaces()}
+        onOpenTodos={() => useCollaborationNavigation.getState().openTodos()}
+        onSearchActiveSession={() => {
+          if (!activeSessionId) return;
+          useCollaborationNavigation.getState().terminal();
+          window.dispatchEvent(new CustomEvent('veymux:open-session-search', { detail: { sessionId: activeSessionId } }));
+        }}
+        onToggleSessionViewMode={() => {
+          if (!activeSessionId) return;
+          const current = readSessionViewMode(activeSessionId);
+          initializeSessionViewMode(activeSessionId, current === 'chat' ? 'terminal' : 'chat');
+        }}
+        onJumpAttention={handleJumpToNextAttention}
+        onToggleTheme={() => setColorTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+        onToggleLanguage={() => setLocale(locale === 'zh' ? 'en' : 'zh')}
+        onOpenSettings={handleOpenSettings}
+        onOpenQuota={() => setIsQuotaOpen(true)}
+      />
 
       {/* Overlay sidebars (both desktop and mobile) — overlays prevent the
           terminal area from resizing when the user toggles them, which would
